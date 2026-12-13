@@ -46,9 +46,12 @@ with the package version, so the stock package can be rebuilt from the tag that 
    `devel-su` and then `mkdir -p /root/.ssh && cat /home/defaultuser/.ssh/authorized_keys >> /root/.ssh/authorized_keys`,
    and set `PHONE_ROOT=root` in `device.env`. Otherwise each deploy asks for the developer password.
 3. **Host:** `cp device.env.example device.env`, set `PHONE_HOST`, then run `./sfos doctor`.
-   Use the builder image closest to the phone's version. Tags exist for 4.6.0.13, 5.0.0.68,
-   5.1.0.11 and 5.2.0.15 (i486 only up to 5.1.0.11). If you need an exact match, build an image with
-   the builder repo's `makeimage` script and set `BUILDER_IMAGE`.
+   Set `SFOS_VERSION` to the phone's version. Builder images are only published for some releases
+   (4.6.0.13, 5.0.0.68, 5.1.0.11, 5.2.0.15; i486 only up to 5.1.0.11). If yours isn't one of them,
+   set `BUILDER_VERSION` to the nearest one at or below it in the same 5.x series. `sfos` then points
+   the image's Jolla repositories at `SFOS_VERSION`, so the build uses the phone's exact libraries.
+4. **Pin each service to the phone's version.** Upstream `master` and recent tags often need
+   newer headers than your release has. `./sfos new` reads the installed version from the phone.
 
 ## Workflow
 

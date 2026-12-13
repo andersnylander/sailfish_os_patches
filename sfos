@@ -30,7 +30,8 @@ load_device() {
   PHONE_ROOT="${PHONE_ROOT:-devel-su}"
   SFOS_ARCH="${SFOS_ARCH:-aarch64}"
   SFOS_VERSION="${SFOS_VERSION:?set SFOS_VERSION in device.env}"
-  BUILDER_IMAGE="${BUILDER_IMAGE:-ghcr.io/sailfishos-open/docker-sailfishos-builder-$SFOS_ARCH:$SFOS_VERSION}"
+  BUILDER_VERSION="${BUILDER_VERSION:-$SFOS_VERSION}"
+  BUILDER_IMAGE="${BUILDER_IMAGE:-ghcr.io/sailfishos-open/docker-sailfishos-builder-$SFOS_ARCH:$BUILDER_VERSION}"
   REMOTE_DIR="${REMOTE_DIR:-/home/$PHONE_USER/.sfos-patches}"
 }
 
@@ -180,6 +181,31 @@ cmd_export() {
   info "exported $(find "$SVC_DIR/patches" -name '*.patch' | wc -l) patch(es) to services/$SVC/patches"
 }
 
+ensure_image() {
+  podman image exists "$BUILDER_IMAGE" && return 0
+  podman pull "$BUILDER_IMAGE" && return 0
+  die "no builder image $BUILDER_IMAGE. Published versions are listed at
+  https://github.com/orgs/sailfishos-open/packages?repo_name=docker-sailfishos-builder
+  Set BUILDER_VERSION in device.env to the nearest one at or below the phone's version,
+  or build an exact image with the builder repo's makeimage script and set BUILDER_IMAGE."
+}
+
+# builder_run [-it] <command...>: run in the builder as root with work/<svc> at /source.
+# If the image is for an older release than the phone, its Jolla repos are pointed at the
+# phone's release first, so build dependencies match what the phone has.
+builder_run() {
+  local tty=()
+  [[ "${1:-}" == -it ]] && { tty=(-it); shift; }
+  local retarget=""
+  if [[ "$BUILDER_VERSION" != "$SFOS_VERSION" ]]; then
+    info "builder image is $BUILDER_VERSION: using Jolla repos for $SFOS_VERSION"
+    retarget="sed -i 's#/$BUILDER_VERSION/#/$SFOS_VERSION/#g' /etc/zypp/repos.d/*.repo && zypper -q --non-interactive ref && "
+  fi
+  # --user 0: the builder must be root, even when containers.conf sets userns=keep-id.
+  podman run --rm "${tty[@]}" --user 0 -v "$SRC:/source:z" "$BUILDER_IMAGE" \
+    sh -c "${retarget}exec \"\$@\"" sh "$@"
+}
+
 cmd_build() {
   load_service "$1"; load_device
   [[ -d "$SRC/.git" ]] || cmd_checkout "$SVC"
@@ -189,7 +215,8 @@ cmd_build() {
   local r; for r in $EXTRA_REPOS; do args+=(-r "$r"); done
   rm -rf "$SRC/RPMS"
   info "building $SVC with $BUILDER_IMAGE (emulated builds are slow)"
-  podman run --rm --pull=missing -v "$SRC:/source:z" "$BUILDER_IMAGE" buildrpm "${args[@]}"
+  ensure_image
+  builder_run buildrpm "${args[@]}"
   info "built:"; ls -1 "$SRC/RPMS"/*.rpm
 }
 
@@ -251,7 +278,8 @@ cmd_status() {
 
 cmd_shell() {
   load_service "$1"; load_device
-  podman run --rm -it -v "$SRC:/source:z" "$BUILDER_IMAGE" bash
+  ensure_image
+  builder_run -it bash
 }
 
 usage() {
