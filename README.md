@@ -1,90 +1,289 @@
-# Sailfish OS system service patches
+# Sailfish OS system package patches
 
-Patched builds of Sailfish OS system packages (mce, connman, ofono, lipstick, …), built in a
-container on this machine and installed on my phone over SSH.
+Patched builds of Sailfish OS system packages, and a small tool (`sfos`) that
+builds them on a Linux PC and installs them on a phone over SSH.
 
-Each patched service is a **patch series on top of the upstream tag** that matches the package
-version on the phone. The upstream source is cloned into `work/` when needed and is not stored here.
+The main content right now is a **BlueZ fix for car head units that show no
+track info and can't pause** when a media player is already running as the
+phone connects.
+
+This is a personal project, not affiliated with Jolla or Tesla. It has been
+tested on one phone in one car, a 2019 Tesla Model 3 (details
+[below](#tested-on)). The fix replaces a
+system package on your phone: read [Risks and undoing it](#risks-and-undoing-it)
+before you install it.
+
+## The BlueZ AVRCP fix
+
+### Symptom
+
+When the phone connects to the car while a media player is running (or
+has run since Bluetooth started), the car:
+
+- shows no title, artist or progress,
+- shows playback as paused,
+- sends only "play" from its play/pause button, so pause doesn't work.
+
+Next and previous still work. The known workaround is to close the player,
+let the car connect, then start the player.
+
+### Cause
+
+Right after connecting, the car asks the phone which media player is
+"addressed" (active), then selects that same player with `SetAddressedPlayer`.
+BlueZ 5.87 (as shipped in Sailfish OS 5.2.0.22) treats this as a player
+change even though nothing changed: it sends `ADDRESSED_PLAYER_CHANGED` and
+cancels all of the car's pending notifications with the error "Addressed
+Player Changed". The car then re-registers only `ADDRESSED_PLAYER_CHANGED`,
+never playback status or track changes again, so it never learns what is
+playing.
+
+From a btmon capture with patch 0001 applied but not 0002:
+
+```
+> RegisterNotification ADDRESSED_PLAYER_CHANGED   < Interim PlayerID 3
+> SetAddressedPlayer PlayerID 3                   < Accepted Success
+< Changed ADDRESSED_PLAYER_CHANGED PlayerID 3
+< Rejected RegisterNotification: Addressed Player Changed   (x5, all pending events)
+> RegisterNotification ADDRESSED_PLAYER_CHANGED   < Interim PlayerID 3
+  ... the car never registers PLAYBACK_STATUS_CHANGED or TRACK_CHANGED again
+```
+
+With no player registered at connect, BlueZ rejects `SetAddressedPlayer`
+(no such player), the notifications survive, and everything works. That is
+why the workaround works.
+
+### The patches
+
+In [`services/bluez/patches/`](services/bluez/patches/), applied on top of
+Jolla's `sailfish/5.87+git3` tag of
+[sailfishos/bluez5](https://github.com/sailfishos/bluez5):
+
+| Patch | Origin | What it does |
+|---|---|---|
+| `0001-avrcp-Fix-byte-order-of-ADDRESSED_PLAYER_CHANGED-…` | Upstream, by Simon Mikuda, from the "AVRCP browsing fixes" series ([bluez/bluez#2871](https://github.com/bluez/bluez/pull/2871)), unchanged. Not merged upstream as of December 2026. | The `ADDRESSED_PLAYER_CHANGED` response sent the player id in host byte order (player 19 became 4864). |
+| `0002-avrcp-Don-t-notify-a-change-when-the-addressed-playe…` | Local to this repo. Not sent upstream yet. | `SetAddressedPlayer` for the player that is already addressed is accepted without the change notification and without cancelling the pending notifications. |
+
+**Patch 0002 is the one that fixed the car.** With only 0001 the player id was
+correct but the car still lost its notifications. 0001 is kept because it is a
+real bug that matters when a controller switches to a *different* player.
+Selecting a different player still behaves as before.
+
+### Known limitations
+
+- Tested in one car (Tesla Model 3) with one player app. Other head units may behave
+  differently; some may even rely on the old behaviour (unlikely, but
+  untested).
+- BlueZ 5.87 does not implement `SetBrowsedPlayer` or cover art in the target
+  role, so cars still get "Invalid Command" for browsing and get no album art.
+  These patches don't change that.
+- A Sailfish OS update that ships a newer BlueZ replaces this build, and the
+  bug comes back until the patches are rebuilt on the new version.
+
+## Requirements
+
+**PC** (the build runs here, not on the phone):
+
+- Linux on x86_64 with `podman`, `git`, `ssh`/`scp` and `rpm`.
+- QEMU user-mode emulation for aarch64 registered with binfmt (Fedora:
+  `qemu-user-static`; check that `/proc/sys/fs/binfmt_misc/qemu-aarch64`
+  exists). The build runs an aarch64 container under emulation.
+- About 1 GB of free disk space (the builder image is about 730 MB).
+
+Docker may work instead of podman but hasn't been tried. Jolla's official SDK
+is not used.
+
+**Phone:**
+
+- Sailfish OS with *Developer mode* on (Settings → Developer tools), a
+  developer password set, and *Remote connection* (SSH) enabled.
+- Your PC's SSH key installed: `ssh-copy-id defaultuser@<phone-ip>`.
+- The patches are for BlueZ `5.87+git3`. Check what your phone has:
+  `ssh defaultuser@<phone-ip> rpm -q bluez5`. If it isn't
+  `bluez5-5.87+git3-…`, see [Other BlueZ versions](#other-bluez-versions).
+
+## Installing the fix
+
+1. Clone this repository and enter it.
+
+2. Create the settings file and edit it:
+
+   ```sh
+   cp device.env.example device.env
+   ```
+
+   - `PHONE_HOST`: the phone's IP address (Wi-Fi, or `192.168.2.15` over USB
+     in developer mode).
+   - `SFOS_ARCH` / `SFOS_VERSION`: your phone's architecture and Sailfish OS
+     version (`uname -m` and `/etc/sailfish-release` on the phone).
+   - `BUILDER_VERSION`: only if no builder image exists for your exact
+     version. Images are published for 4.6.0.13, 5.0.0.68, 5.1.0.11 and
+     5.2.0.15. For 5.2.0.22, set `BUILDER_VERSION=5.2.0.15`: the image's
+     package repositories are then switched to 5.2.0.22, so the build uses the
+     same libraries as your phone.
+
+3. Check the setup:
+
+   ```sh
+   ./sfos doctor
+   ```
+
+   It checks podman, emulation and SSH access, and compares the phone's
+   version and architecture with `device.env`.
+
+4. Build:
+
+   ```sh
+   ./sfos build bluez
+   ```
+
+   This clones Jolla's BlueZ source at `sailfish/5.87+git3`, applies the
+   patches, and builds the packages in a container. The first run downloads
+   the builder image. The BlueZ build took about 10 minutes on the author's
+   laptop. The packages end up in `work/bluez/RPMS/`.
+
+5. Install on the phone. Run this **in a normal terminal**: it asks for the
+   developer password (through `devel-su`), which needs an interactive
+   terminal.
+
+   ```sh
+   ./sfos deploy bluez
+   ```
+
+   This copies `bluez5`, `bluez5-obexd`, `bluez5-tools` and
+   `bluez5-tools-hciattach` to the phone, installs them as root and restarts
+   `bluetooth.service`. Connected Bluetooth devices disconnect briefly.
+   The other built packages (libs, tests, debug info) are not installed.
+
+6. Check it:
+
+   ```sh
+   ./sfos status
+   ```
+
+   The phone should report `bluez5-5.87+git3+2+g…` with vendor
+   `sfos-patches`. Then test in the car: start a player, let the car connect,
+   and check that track info shows and pause works.
+
+## Risks and undoing it
+
+- You are replacing the phone's Bluetooth stack with a build made in a
+  community container image. If it misbehaves, Bluetooth may stop working.
+  SSH over Wi-Fi or USB is not affected, so you can still undo it.
+- To go back to Jolla's packages:
+
+  ```sh
+  ./sfos restore bluez
+  ```
+
+  This downloads the stock packages from the phone's configured Jolla
+  repositories and reinstalls them over the patched ones. **This command has
+  not been tested yet.** If it fails, do the same by hand on the phone:
+
+  ```sh
+  devel-su
+  mkdir -p /tmp/stock && cd /tmp/stock
+  pkcon download . bluez5 bluez5-obexd bluez5-tools bluez5-tools-hciattach
+  rpm -Uvh --oldpackage --force *.rpm
+  systemctl restart bluetooth
+  ```
+
+- The patched packages have a higher version than Jolla's, so the phone keeps
+  them until an OS update brings a newer BlueZ version.
+
+## Other BlueZ versions
+
+If your phone has a different BlueZ version, rebuild on that version:
+
+1. Find the matching tag in
+   [sailfishos/bluez5](https://github.com/sailfishos/bluez5/tags) (Jolla tags
+   its releases `sailfish/<version>`).
+2. Set `UPSTREAM_REF` in `services/bluez/service.conf` to it, then run
+   `./sfos checkout bluez`. It stops if a patch no longer applies; resolve it
+   in `work/bluez` with `git am --continue`, then run `./sfos export bluez`.
+3. If that BlueZ already includes upstream patch 0001, delete it from
+   `services/bluez/patches/`.
+4. Build and deploy as above.
+
+Only 5.87+git3 on Sailfish OS 5.2.0.22 has been tested.
+
+## Tested on
+
+| | |
+|---|---|
+| Phone | Jolla Phone (jp2601, aarch64) |
+| OS | Sailfish OS 5.2.0.22 (Finlayson), kernel 6.12.38-4k |
+| BlueZ | `bluez5` 5.87+git3 (Jolla release 1.17.1) + the two patches |
+| Bluetooth bridge | `bluebinder` 1.0.20 |
+| MPRIS | `amber-mpris` 1.2.10; players are forwarded to BlueZ by `mpris-proxy` (user service from `bluez5`) |
+| Car | Tesla Model 3 (2019), car software up to date as of 13 December 2026. Its Bluetooth module is made by LG Innotek. It is an AVRCP controller that sends `SetAddressedPlayer` right after connecting. |
+| Player app | One native MPRIS player app. Before the fix, Jolla Media and an Android app (through App Support) showed the same bug; they have not been re-tested with the fix. |
+| Build host | Fedora-based Linux 45, x86_64, podman 6.2.1, qemu-user-static 11.1.3 |
+| Builder image | `ghcr.io/sailfishos-open/docker-sailfishos-builder-aarch64:5.2.0.15` (`sha256:3238a843…`), repositories switched to 5.2.0.22 |
+
+The test was a short drive with the player already running when the car
+connected: track info showed, the play/pause state followed the phone, and
+pause from the car worked.
+
+## The `sfos` tool
+
+`sfos` keeps each patched package as a patch series on top of the upstream
+tag that matches the phone, builds it in a container and installs it.
 
 ```
 sfos                          the tool: ./sfos help
 device.env.example            phone and target settings, copied to device.env (gitignored)
-services/<svc>/service.conf   upstream URL, tag, packages, systemd units
+services/<svc>/service.conf   upstream URL, tag, packages to install, systemd units to restart
 services/<svc>/patches/       git format-patch series, applied in order
-work/<svc>/                   upstream checkout, branch "patched" = tag + patches (gitignored)
+work/<svc>/                   upstream checkout: branch "patched" = tag + patches (gitignored)
 work/<svc>/RPMS/              built packages (gitignored)
+tools/                        btmon capture and MPRIS probe used to debug the BlueZ issue
 ```
 
-## How it works
+| Command | What it does |
+|---|---|
+| `doctor` | Checks host tools, emulation, builder image and phone access. |
+| `new <svc> <pkg> [url] [ref]` | Adds a package. The ref defaults to the version installed on the phone; the URL to `github.com/sailfishos/<pkg>`. |
+| `checkout <svc>` | Clones upstream at the ref and applies the patches as commits. |
+| `export <svc>` | Writes the commits in `work/<svc>` back to `services/<svc>/patches/`. |
+| `build <svc>` | Builds the RPMs in the builder container. |
+| `deploy <svc>` | Installs the packages listed in `PACKAGES` and restarts the listed units. |
+| `restore <svc>` | Reinstalls the stock packages (untested). |
+| `status` | Shows each package and what the phone has installed. |
+| `shell <svc>` | Opens a shell in the builder for debugging a build. |
 
-Most of Sailfish OS's middleware (mce, dsme, connman, ofono, sensorfw, lipstick, …) is open source on
-[github.com/sailfishos](https://github.com/sailfishos). Each repo has an `rpm/*.spec` and is tagged
-with the package version, so the stock package can be rebuilt from the tag that matches the phone.
+To patch something: `./sfos checkout <svc>`, edit and `git commit` in
+`work/<svc>`, `./sfos export <svc>`, then build and deploy.
 
-- **Build:** Jolla's official SDK (`sfdk`) needs Docker or VirtualBox and does not support podman.
-  This repo uses the community
+How it builds:
+
+- It uses the community
   [sailfishos-open/docker-sailfishos-builder](https://github.com/sailfishos-open/docker-sailfishos-builder)
-  images, which are podman-first. They run the target architecture under QEMU (the
-  `qemu-user-static` binfmt handlers already on this host), so builds are correct but slow. Each
-  build runs in a fresh container that installs the spec's build dependencies.
-- **Versioning:** the builder sets the RPM version from `git describe`, for example
-  `1.122.7+1+g1a2b3c4` for one patch on tag 1.122.7. The release gets a UTC timestamp. This
-  makes a patched build newer than the stock package, and sets the vendor to `sfos-patches` so
-  `./sfos status` shows which packages are patched.
-- **Deploy:** copies only the RPMs named in `PACKAGES` to the phone, then runs
-  `rpm -Uvh --force` as root and restarts the listed systemd units.
-- **OS updates:** an update with a newer package version replaces the patched build. After an
-  update, bump `UPSTREAM_REF`, run `./sfos checkout` (fix any patch that no longer applies), then
-  build and deploy again. Before updating the OS, consider `./sfos restore` so the updater sees
-  stock packages.
+  images, which build under QEMU instead of with Jolla's SDK (the SDK doesn't
+  support podman).
+- The RPM version comes from `git describe`, so a patched build is
+  `<version>+<number of patches>+g<commit>` and sorts above the stock package.
+  The vendor is set to `sfos-patches`.
+- Work-arounds applied inside the throwaway build container: it runs as root
+  even if podman is configured with `userns=keep-id`; when `Source0` in a spec
+  is a URL (as in bluez5), the source archive is named the way `rpmbuild`
+  expects; for prefixed tags such as `sailfish/5.87+git3`, a plain local tag is
+  added so the version doesn't contain `/`.
 
-## One-time setup
+`services/mce/` is an example used while building the tool: one patch that
+adds `[sfos-patches]` to mce's startup log line. It doesn't fix anything.
 
-1. **Phone:** Settings → Developer tools → enable *Developer mode* and *Remote connection*, and set
-   a password. Then copy your key over: `ssh-copy-id defaultuser@<phone-ip>`.
-2. **Optional, root over SSH without a password prompt:** on the phone, run
-   `devel-su` and then `mkdir -p /root/.ssh && cat /home/defaultuser/.ssh/authorized_keys >> /root/.ssh/authorized_keys`,
-   and set `PHONE_ROOT=root` in `device.env`. Otherwise each deploy asks for the developer password.
-3. **Host:** `cp device.env.example device.env`, set `PHONE_HOST`, then run `./sfos doctor`.
-   Set `SFOS_VERSION` to the phone's version. Builder images are only published for some releases
-   (4.6.0.13, 5.0.0.68, 5.1.0.11, 5.2.0.15; i486 only up to 5.1.0.11). If yours isn't one of them,
-   set `BUILDER_VERSION` to the nearest one at or below it in the same 5.x series. `sfos` then points
-   the image's Jolla repositories at `SFOS_VERSION`, so the build uses the phone's exact libraries.
-4. **Pin each service to the phone's version.** Upstream `master` and recent tags often need
-   newer headers than your release has. `./sfos new` reads the installed version from the phone.
+`./sfos deploy` and `restore` use `devel-su` by default. To avoid the
+password prompt, you can install your SSH key for root on the phone and set
+`PHONE_ROOT=root` in `device.env`. Anyone with that key then has root on the
+phone.
 
-## Workflow
+## Credits and licence
 
-```sh
-./sfos new mce mce             # service "mce" from package "mce": looks up the installed version
-                               # on the phone, finds the tag on github.com/sailfishos/mce
-$EDITOR services/mce/service.conf   # check PACKAGES / SYSTEM_UNITS / USER_UNITS
-./sfos checkout mce            # work/mce = tag + patches
-# edit in work/mce, then commit (one commit per logical patch)
-git -C work/mce commit -am "Describe the change"
-./sfos export mce              # commits -> services/mce/patches/*.patch; commit those to this repo
-./sfos build mce               # -> work/mce/RPMS
-./sfos deploy mce              # install on the phone, restart mce.service
-journalctl -u mce              # on the phone: check it came up
-./sfos restore mce             # back to stock from Jolla's repos
-```
-
-`./sfos shell <svc>` opens a shell in the builder for debugging a failing build; run `buildrpm` in it.
-User-session services (lipstick, for example) go in `USER_UNITS`. Restarting lipstick restarts
-the UI.
-
-## Safety
-
-- Keep a way back in. If a broken mce, dsme or lipstick stops the phone from booting into the UI,
-  SSH over USB usually still works. Then run `./sfos restore <svc>`. Recovery mode (see your
-  device's docs) is the last resort.
-- Only the packages listed in `PACKAGES` are installed. Built `-devel`, `-tests` and debug
-  packages stay on the host.
-
-## QML/UI tweaks: use Patchmanager instead
-
-For changes to QML, JavaScript or config files (not compiled code), use
-[Patchmanager](https://github.com/sailfishos-patches/patchmanager) instead of rebuilding packages.
-It applies unified diffs to `/usr/share/...` at runtime and can unapply them before OS updates.
-Its patches are a folder with `unified_diff.patch` and `patch.json`, distributed through
-[the web catalog](https://coderus.openrepos.net/pm2). This repo covers compiled services only.
+- Patch 0001 is by Simon Mikuda, taken unchanged from the BlueZ mailing-list
+  series mirrored as bluez/bluez#2871.
+- The BlueZ patches modify BlueZ and are under its licence, GPL-2.0-or-later.
+- Everything else in this repository (the `sfos` tool, `tools/`, this README) is
+  under the [MIT licence](LICENSE).
+- The `sfos` tool, patch 0002 and this README were written with the help of
+  Claude (an AI assistant) and tested by the author on the hardware above.
