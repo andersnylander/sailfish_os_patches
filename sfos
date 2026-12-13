@@ -5,7 +5,8 @@
 #   services/<svc>/service.conf   upstream repo, ref, packages and units
 #   services/<svc>/patches/*.patch  patch series (git format-patch), applied in order
 #   work/<svc>/                   upstream checkout with patches as commits (gitignored)
-#   work/<svc>/RPMS/              build output (gitignored)
+#   work/<svc>/RPMS/              output of the last build (gitignored)
+#   artifacts/<svc>/<time>-<commit>/  every successful build: RPMs, build.log, build.info (gitignored)
 #   device.env                    phone and target settings (gitignored)
 #
 # Run `./sfos help` for commands.
@@ -172,7 +173,9 @@ cmd_checkout() {
   local p n=0
   for p in "$SVC_DIR"/patches/*.patch; do
     [[ -e "$p" ]] || continue
-    git -C "$SRC" am -q --3way "$p" || die "patch $(basename "$p") does not apply; resolve in work/$SVC (git am --continue), then './sfos export $SVC'"
+    # Commit date = author date: the same patches on the same tag give the same commits, so the
+    # g<hash> in the RPM version is stable across checkouts.
+    git -C "$SRC" am -q --3way --committer-date-is-author-date "$p" || die "patch $(basename "$p") does not apply; resolve in work/$SVC (git am --continue), then './sfos export $SVC'"
     n=$((n + 1))
   done
   info "work/$SVC at $UPSTREAM_REF + $n patch(es) on branch 'patched'"
@@ -226,29 +229,117 @@ builder_run() {
   # buildrpm names the source archive after Source0 verbatim. When Source0 is a URL (bluez5),
   # rpmbuild looks for the URL's basename, so make buildrpm use that.
   local fixups="sed -i '/^ *SOURCE=\$(rpmdev-spectool --source 0/s#cut -f2 -d\" \")#cut -f2 -d\" \" | sed \"s|.*/||\")#' /usr/bin/buildrpm && "
+  # Append this repo's commit to the release: <spec release>.<UTC timestamp>.<commit>.
+  [[ -n "${BUILD_COMMIT:-}" ]] && fixups+="sed -i 's/^RELEASEOFFSET=.*/&.$BUILD_COMMIT/' /usr/bin/buildrpm && "
   # --user 0: the builder must be root, even when containers.conf sets userns=keep-id.
   podman run --rm "${tty[@]}" --user 0 -v "$SRC:/source:z" "$BUILDER_IMAGE" \
     sh -c "${fixups}${retarget}exec \"\$@\"" sh "$@"
 }
 
+# Builds are made only from committed state, so every build can be traced to a commit of this repo.
+require_committed() {
+  local dirty
+  dirty=$(git -C "$ROOT" status --porcelain)
+  [[ -z "$dirty" ]] || die "uncommitted changes in this repo; commit before building:
+$dirty
+(If a commit doesn't build: fix it, './sfos export $SVC' if the fix is in work/$SVC,
+ then 'git commit --amend' and build again.)"
+}
+
+# work/<svc> must hold exactly the committed patch series, with nothing uncommitted.
+require_work_matches_patches() {
+  [[ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]] \
+    || die "work/$SVC has uncommitted changes: commit them there, './sfos export $SVC', commit here"
+  local want have
+  want=$(cat "$SVC_DIR"/patches/*.patch 2>/dev/null | git patch-id --stable | cut -d' ' -f1)
+  have=$(git -C "$SRC" format-patch --stdout "$UPSTREAM_REF..HEAD" | git patch-id --stable | cut -d' ' -f1)
+  [[ "$want" == "$have" ]] || die "work/$SVC differs from services/$SVC/patches.
+  Changes made in work/$SVC: './sfos export $SVC' and commit them.
+  Patches changed here (branch switch, amend): './sfos checkout $SVC'."
+}
+
+ARTIFACTS="$ROOT/artifacts"
+
 cmd_build() {
   load_service "$1"; load_device
+  require_committed
   [[ -d "$SRC/.git" ]] || cmd_checkout "$SVC"
-  [[ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]] || warn "building with uncommitted changes in work/$SVC"
+  require_work_matches_patches
+  local commit full id dest log
+  commit=$(git -C "$ROOT" rev-parse --short=7 HEAD)
+  full=$(git -C "$ROOT" rev-parse HEAD)
+  id="$(date +%Y%m%d-%H%M%S)-$commit"
+  dest="$ARTIFACTS/$SVC/$id"
+  mkdir -p "$ARTIFACTS/$SVC/failed"
+  log="$ARTIFACTS/$SVC/failed/$id.log"
   local args=(-b "$SVC" -v sfos-patches)
   [[ -n "$SPEC" ]] && args+=(-s "$SPEC")
   local r; for r in $EXTRA_REPOS; do args+=(-r "$r"); done
   rm -rf "$SRC/RPMS"
-  info "building $SVC with $BUILDER_IMAGE (emulated builds are slow)"
+  info "building $SVC at commit $commit with $BUILDER_IMAGE (emulated builds are slow)"
   ensure_image
-  builder_run buildrpm "${args[@]}"
-  info "built:"; ls -1 "$SRC/RPMS"/*.rpm
+  if ! BUILD_COMMIT="$commit" builder_run buildrpm "${args[@]}" 2>&1 | tee "$log"; then
+    die "build failed; log kept in ${log#"$ROOT/"}"
+  fi
+  mkdir -p "$dest"
+  cp -a "$SRC"/RPMS/*.rpm "$dest/"
+  mv "$log" "$dest/build.log"
+  rmdir "$ARTIFACTS/$SVC/failed" 2>/dev/null || true
+  {
+    echo "id: $id"
+    echo "service: $SVC"
+    echo "commit: $full"
+    echo "branch: $(git -C "$ROOT" branch --show-current)"
+    echo "subject: $(git -C "$ROOT" log -1 --format=%s)"
+    echo "upstream: $UPSTREAM_URL $UPSTREAM_REF"
+    echo "patches:"; (cd "$SVC_DIR/patches" && ls -1 ./*.patch 2>/dev/null | sed 's#^\./#  #')
+    echo "target: Sailfish OS $SFOS_VERSION $SFOS_ARCH"
+    echo "builder: $BUILDER_IMAGE $(podman image inspect --format '{{.Digest}}' "$BUILDER_IMAGE" 2>/dev/null)"
+    echo "built: $(date -Iseconds)"
+    echo "packages:"; rpm -qp --nosignature --qf '  %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' "$dest"/*.rpm
+  } >"$dest/build.info"
+  info "saved build ${dest#"$ROOT/"}"
+  sed -n '/^packages:/,$p' "$dest/build.info"
 }
 
-# Built RPMs that belong to PACKAGES.
+# artifact_dir <svc> [id|commit|latest]: a saved build. Default: the newest build of this repo's HEAD.
+artifact_dir() {
+  local sel="${1:-}" d
+  [[ -d "$ARTIFACTS/$SVC" ]] || die "no saved builds for $SVC; run './sfos build $SVC'"
+  if [[ -z "$sel" ]]; then
+    sel=$(git -C "$ROOT" rev-parse --short=7 HEAD)
+    d=$(find "$ARTIFACTS/$SVC" -mindepth 1 -maxdepth 1 -type d -name "*-$sel" | sort | tail -1)
+    [[ -n "$d" ]] || die "no saved build of HEAD ($sel) for $SVC: run './sfos build $SVC', or pick one from './sfos builds $SVC'"
+  elif [[ "$sel" == latest ]]; then
+    d=$(find "$ARTIFACTS/$SVC" -mindepth 1 -maxdepth 1 -type d ! -name failed | sort | tail -1)
+  else
+    d=$(find "$ARTIFACTS/$SVC" -mindepth 1 -maxdepth 1 -type d \( -name "$sel" -o -name "*-$sel*" \) | sort | tail -1)
+    [[ -n "$d" ]] || die "no saved build '$sel' for $SVC (see './sfos builds $SVC')"
+  fi
+  printf '%s\n' "$d"
+}
+
+cmd_builds() {
+  load_service "${1:?usage: sfos builds <svc>}"
+  [[ -d "$ARTIFACTS/$SVC" ]] || { info "no saved builds for $SVC"; return 0; }
+  local onphone="" d main
+  if load_device 2>/dev/null; then
+    onphone=$(phone "rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' ${PACKAGES%% *}" 2>/dev/null || true)
+  fi
+  for d in $(find "$ARTIFACTS/$SVC" -mindepth 1 -maxdepth 1 -type d ! -name failed | sort); do
+    main=$(sed -n "s/^  \(${PACKAGES%% *}-[0-9].*\)\.[^.]*$/\1/p" "$d/build.info" | head -1)
+    printf '%s %-24s %-8s %s\n' "$([[ -n "$onphone" && "$main" == "$onphone" ]] && echo '*' || echo ' ')" \
+      "$(basename "$d")" "$(sed -n 's/^branch: //p' "$d/build.info")" "$(sed -n 's/^subject: //p' "$d/build.info")"
+  done
+  [[ -n "$onphone" ]] && echo "(* = installed on the phone: $onphone)"
+  [[ -d "$ARTIFACTS/$SVC/failed" ]] && echo "failed build logs: ${ARTIFACTS#"$ROOT/"}/$SVC/failed/"
+  return 0
+}
+
+# RPMs in a saved build that belong to PACKAGES.
 selected_rpms() {
-  local f name p
-  for f in "$SRC"/RPMS/*.rpm; do
+  local dir="$1" f name p
+  for f in "$dir"/*.rpm; do
     [[ -e "$f" && "$f" != *.src.rpm ]] || continue
     name=$(rpm -qp --nosignature --qf '%{NAME}' "$f" 2>/dev/null)
     for p in $PACKAGES; do [[ "$name" == "$p" ]] && printf '%s\n' "$f"; done
@@ -268,9 +359,12 @@ restart_user_units() {
 }
 
 cmd_deploy() {
-  load_service "$1"; load_device
-  mapfile -t rpms < <(selected_rpms)
-  ((${#rpms[@]})) || die "no built RPMs for packages '$PACKAGES' in work/$SVC/RPMS; run './sfos build $SVC'"
+  load_service "${1:?usage: sfos deploy <svc> [id|commit|latest]}"; load_device
+  local dir
+  dir=$(artifact_dir "${2:-}")
+  info "deploying ${dir#"$ROOT/"} ($(sed -n 's/^subject: //p' "$dir/build.info"))"
+  mapfile -t rpms < <(selected_rpms "$dir")
+  ((${#rpms[@]})) || die "no RPMs for packages '$PACKAGES' in ${dir#"$ROOT/"}"
   info "uploading: $(printf '%s ' "${rpms[@]##*/}")"
   phone "mkdir -p $REMOTE_DIR/$SVC && rm -f $REMOTE_DIR/$SVC/*.rpm"
   scp -q "${SSH_OPTS[@]}" "${rpms[@]}" "$PHONE_USER@$PHONE_HOST:$REMOTE_DIR/$SVC/"
@@ -315,8 +409,10 @@ usage: ./sfos <command> [args]
   new <svc> <pkg> [url] [ref] add a service; ref defaults to the version installed on the phone
   checkout <svc>              clone upstream at the ref and apply the patch series (FORCE=1 discards work)
   export <svc>                save commits in work/<svc> as services/<svc>/patches/*.patch
-  build <svc>                 build RPMs in the podman builder into work/<svc>/RPMS
-  deploy <svc>                install the built packages on the phone and restart their units
+  build <svc>                 build the committed state; the build is saved in artifacts/<svc>/<time>-<commit>/
+  builds <svc>                list saved builds (* = installed on the phone)
+  deploy <svc> [build]        install a saved build and restart its units; build = id, commit or
+                              'latest' (default: the newest build of the current commit)
   restore <svc>               reinstall the stock packages on the phone
   status                      list services and what the phone has installed
   shell <svc>                 open a shell in the builder with work/<svc> at /source
@@ -325,7 +421,7 @@ EOF
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
-  doctor|new|checkout|export|build|deploy|restore|status|shell) "cmd_$cmd" "$@" ;;
+  doctor|new|checkout|export|build|builds|deploy|restore|status|shell) "cmd_$cmd" "$@" ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;
 esac

@@ -140,7 +140,9 @@ is not used.
    This clones Jolla's BlueZ source at `sailfish/5.87+git3`, applies the
    patches, and builds the packages in a container. The first run downloads
    the builder image. The BlueZ build took about 10 minutes on the author's
-   laptop. The packages end up in `work/bluez/RPMS/`.
+   laptop. The build is saved in `artifacts/bluez/<date>-<time>-<commit>/`
+   (packages, `build.log`, and `build.info` describing what went into it).
+   `./sfos build` only builds committed state, so commit any local change first.
 
 5. Install on the phone. Run this **in a normal terminal**: it asks for the
    developer password (through `devel-su`), which needs an interactive
@@ -236,7 +238,8 @@ device.env.example            phone and target settings, copied to device.env (g
 services/<svc>/service.conf   upstream URL, tag, packages to install, systemd units to restart
 services/<svc>/patches/       git format-patch series, applied in order
 work/<svc>/                   upstream checkout: branch "patched" = tag + patches (gitignored)
-work/<svc>/RPMS/              built packages (gitignored)
+work/<svc>/RPMS/              output of the last build (gitignored)
+artifacts/<svc>/<id>/         every successful build, id = <date>-<time>-<commit> (gitignored)
 tools/                        btmon capture and MPRIS probe used to debug the BlueZ issue
 ```
 
@@ -246,14 +249,18 @@ tools/                        btmon capture and MPRIS probe used to debug the Bl
 | `new <svc> <pkg> [url] [ref]` | Adds a package. The ref defaults to the version installed on the phone; the URL to `github.com/sailfishos/<pkg>`. |
 | `checkout <svc>` | Clones upstream at the ref and applies the patches as commits. |
 | `export <svc>` | Writes the commits in `work/<svc>` back to `services/<svc>/patches/`. |
-| `build <svc>` | Builds the RPMs in the builder container. |
-| `deploy <svc>` | Installs the packages listed in `PACKAGES` and restarts the listed units. |
+| `build <svc>` | Builds the committed state in the builder container and saves the build in `artifacts/<svc>/<id>/`. Refuses if this repo has uncommitted changes or `work/<svc>` differs from the committed patches. |
+| `builds <svc>` | Lists saved builds; `*` marks the one installed on the phone. |
+| `deploy <svc> [build]` | Installs a saved build: the packages listed in `PACKAGES`, then restarts the listed units. `build` is an id, a commit or `latest`; the default is the newest build of the current commit. Use it to go back to any earlier build. |
 | `restore <svc>` | Reinstalls the stock packages (untested). |
 | `status` | Shows each package and what the phone has installed. |
 | `shell <svc>` | Opens a shell in the builder for debugging a build. |
 
 To patch something: `./sfos checkout <svc>`, edit and `git commit` in
-`work/<svc>`, `./sfos export <svc>`, then build and deploy.
+`work/<svc>`, `./sfos export <svc>`, commit here, then build and deploy.
+If a commit doesn't build, fix it and amend: `git commit --amend` in
+`work/<svc>`, `./sfos export <svc>`, `git commit --amend` here, build again.
+Failed builds leave their log in `artifacts/<svc>/failed/`.
 
 How it builds:
 
@@ -263,7 +270,11 @@ How it builds:
   support podman).
 - The RPM version comes from `git describe`, so a patched build is
   `<version>+<number of patches>+g<commit>` and sorts above the stock package.
-  The vendor is set to `sfos-patches`.
+  The release is `<spec release>.<UTC build time>.<commit of this repo>`, so
+  every installed package names the commit it was built from. The vendor is set
+  to `sfos-patches`. Patches are applied with their author dates as commit
+  dates, so the `g<hash>` part is the same every time the same series is
+  checked out.
 - Work-arounds applied inside the throwaway build container: it runs as root
   even if podman is configured with `userns=keep-id`; when `Source0` in a spec
   is a URL (as in bluez5), the source archive is named the way `rpmbuild`

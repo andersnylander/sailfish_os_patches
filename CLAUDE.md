@@ -4,3 +4,10 @@
   (`git format-patch` output), never as edits committed inside `work/` alone.
 - After editing in `work/<svc>`, commit there and run `./sfos export <svc>` before committing here.
 - `./sfos deploy` / `restore` change the phone's system packages: ask before running them.
+- Commit before building: `./sfos build` only builds committed state and saves every build in
+  `artifacts/<svc>/<time>-<commit>/`. Never delete saved builds; they are how we go back
+  (`./sfos deploy <svc> <id>`, see `./sfos builds <svc>`).
+- If a commit doesn't build, amend the fix into that commit (in `work/<svc>`, export, then
+  `git commit --amend` here) instead of adding a fix-up commit.
+- Phone Bluetooth state can survive a package downgrade: after deploying a different BlueZ build,
+  reboot the phone before judging whether audio works.
