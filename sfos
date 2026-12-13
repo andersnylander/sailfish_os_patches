@@ -115,7 +115,11 @@ cmd_new() {
   tags=$(git ls-remote --tags --refs "$url" 2>/dev/null) || die "cannot read $url; pass git-url explicitly"
   if [[ -z "$ref" ]]; then
     # The builder derives the RPM version from `git describe`, so the ref must be a plain version tag.
-    if sed 's#.*refs/tags/##' <<<"$tags" | grep -qxF -- "$ver"; then ref="$ver"
+    local names prefixed
+    names=$(sed 's#.*refs/tags/##' <<<"$tags")
+    prefixed=$(awk -v v="$ver" '{ n = split($0, p, "/"); if (n > 1 && p[n] == v) print }' <<<"$names" | head -1)
+    if grep -qxF -- "$ver" <<<"$names"; then ref="$ver"
+    elif [[ -n "$prefixed" ]]; then ref="$prefixed"   # e.g. sailfish/5.87+git3
     else
       warn "no tag matching installed version $ver; latest tags:"
       sed 's#.*refs/tags/##' <<<"$tags" | grep -E "^[0-9]" | sort -V | tail -5 >&2
@@ -162,6 +166,7 @@ cmd_checkout() {
     git clone -q "$UPSTREAM_URL" "$SRC"
   fi
   git -C "$SRC" checkout -q -f -B patched "$UPSTREAM_REF"
+  plain_version_tag
   git -C "$SRC" clean -qfdx -e RPMS
   git -C "$SRC" submodule -q update --init --recursive
   local p n=0
@@ -171,6 +176,20 @@ cmd_checkout() {
     n=$((n + 1))
   done
   info "work/$SVC at $UPSTREAM_REF + $n patch(es) on branch 'patched'"
+}
+
+# The builder takes the RPM version from `git describe --tags`, and an RPM version cannot contain
+# '/'. For a prefixed tag like sailfish/5.87+git3, add an annotated local tag 5.87+git3 on the same
+# commit. describe prefers the newer of two annotated tags on one commit, so it picks this one.
+plain_version_tag() {
+  [[ "$UPSTREAM_REF" == */* ]] || return 0
+  git -C "$SRC" rev-parse -q --verify "refs/tags/$UPSTREAM_REF" >/dev/null || return 0
+  local plain="${UPSTREAM_REF##*/}"
+  git -C "$SRC" -c user.name=sfos -c user.email=sfos@localhost \
+    tag -f -a -m "Local version tag for $UPSTREAM_REF (sfos)" "$plain" "$UPSTREAM_REF^{commit}" >/dev/null
+  local got
+  got=$(git -C "$SRC" describe --tags --exact-match "$UPSTREAM_REF^{commit}" 2>/dev/null || true)
+  [[ "$got" == "$plain" ]] || die "git describe gives '$got' instead of '$plain' at $UPSTREAM_REF"
 }
 
 # export <svc>: write commits on top of UPSTREAM_REF back to patches/.
@@ -204,9 +223,12 @@ builder_run() {
     info "builder image is $BUILDER_VERSION: using Jolla repos for $SFOS_VERSION"
     retarget="sed -i 's#/$BUILDER_VERSION/#/$SFOS_VERSION/#g' /etc/zypp/repos.d/*.repo && zypper -q --non-interactive ref && "
   fi
+  # buildrpm names the source archive after Source0 verbatim. When Source0 is a URL (bluez5),
+  # rpmbuild looks for the URL's basename, so make buildrpm use that.
+  local fixups="sed -i '/^ *SOURCE=\$(rpmdev-spectool --source 0/s#cut -f2 -d\" \")#cut -f2 -d\" \" | sed \"s|.*/||\")#' /usr/bin/buildrpm && "
   # --user 0: the builder must be root, even when containers.conf sets userns=keep-id.
   podman run --rm "${tty[@]}" --user 0 -v "$SRC:/source:z" "$BUILDER_IMAGE" \
-    sh -c "${retarget}exec \"\$@\"" sh "$@"
+    sh -c "${fixups}${retarget}exec \"\$@\"" sh "$@"
 }
 
 cmd_build() {
