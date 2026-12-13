@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# sfos - build patched Sailfish OS system packages and deploy them to a phone.
+#
+# Layout:
+#   services/<svc>/service.conf   upstream repo, ref, packages and units
+#   services/<svc>/patches/*.patch  patch series (git format-patch), applied in order
+#   work/<svc>/                   upstream checkout with patches as commits (gitignored)
+#   work/<svc>/RPMS/              build output (gitignored)
+#   device.env                    phone and target settings (gitignored)
+#
+# Run `./sfos help` for commands.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SERVICES="$ROOT/services"
+WORK="$ROOT/work"
+
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
+
+# ---------------------------------------------------------------- config
+
+load_device() {
+  [[ -f "$ROOT/device.env" ]] || die "no device.env: copy device.env.example to device.env and edit it"
+  # shellcheck source=/dev/null
+  . "$ROOT/device.env"
+  : "${PHONE_HOST:?set PHONE_HOST in device.env}"
+  PHONE_USER="${PHONE_USER:-defaultuser}"
+  PHONE_ROOT="${PHONE_ROOT:-devel-su}"
+  SFOS_ARCH="${SFOS_ARCH:-aarch64}"
+  SFOS_VERSION="${SFOS_VERSION:?set SFOS_VERSION in device.env}"
+  BUILDER_IMAGE="${BUILDER_IMAGE:-ghcr.io/sailfishos-open/docker-sailfishos-builder-$SFOS_ARCH:$SFOS_VERSION}"
+  REMOTE_DIR="${REMOTE_DIR:-/home/$PHONE_USER/.sfos-patches}"
+}
+
+load_service() {
+  local svc="${1:?service name required}"
+  SVC="$svc"
+  SVC_DIR="$SERVICES/$svc"
+  SRC="$WORK/$svc"
+  [[ -f "$SVC_DIR/service.conf" ]] || die "unknown service '$svc' (no $SVC_DIR/service.conf)"
+  UPSTREAM_URL="" UPSTREAM_REF="" PACKAGES="" SPEC="" SYSTEM_UNITS="" USER_UNITS="" EXTRA_REPOS=""
+  # shellcheck source=/dev/null
+  . "$SVC_DIR/service.conf"
+  [[ -n "$UPSTREAM_URL" && -n "$UPSTREAM_REF" ]] || die "$svc: UPSTREAM_URL and UPSTREAM_REF must be set"
+  [[ -n "$PACKAGES" ]] || die "$svc: PACKAGES must be set"
+}
+
+# ---------------------------------------------------------------- phone access
+
+SSH_OPTS=(-o ConnectTimeout=10 -o ControlMaster=auto -o "ControlPath=${XDG_RUNTIME_DIR:-/tmp}/sfos-ssh-%r@%h:%p" -o ControlPersist=120)
+
+phone() { ssh "${SSH_OPTS[@]}" "$PHONE_USER@$PHONE_HOST" "$@"; }
+
+# Run a shell snippet as root on the phone. With devel-su this prompts for the
+# developer-mode password, so a terminal is allocated.
+phone_root() {
+  local script="$1" quoted
+  quoted=$(printf '%q' "$script")
+  case "$PHONE_ROOT" in
+    devel-su) ssh -t "${SSH_OPTS[@]}" "$PHONE_USER@$PHONE_HOST" "devel-su sh -c $quoted" ;;
+    root)     ssh "${SSH_OPTS[@]}" "root@$PHONE_HOST" "sh -c $quoted" ;;
+    *)        die "PHONE_ROOT must be devel-su or root" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_doctor() {
+  local ok=1
+  command -v podman >/dev/null && info "podman: $(podman --version)" || { warn "podman not found"; ok=0; }
+  command -v rpm >/dev/null || { warn "rpm not found on host (needed to read built package names)"; ok=0; }
+  load_device
+  local q
+  case "$SFOS_ARCH" in aarch64) q=qemu-aarch64 ;; armv7hl) q=qemu-arm ;; i486) q= ;; *) die "unknown SFOS_ARCH $SFOS_ARCH" ;; esac
+  if [[ -n "$q" ]]; then
+    [[ -e /proc/sys/fs/binfmt_misc/$q ]] && info "binfmt: $q registered" \
+      || { warn "binfmt $q not registered: install qemu-user-static"; ok=0; }
+  fi
+  info "builder image: $BUILDER_IMAGE"
+  podman image exists "$BUILDER_IMAGE" && info "  present locally" || info "  not pulled yet (first build pulls it)"
+  info "phone: $PHONE_USER@$PHONE_HOST"
+  local rel
+  if rel=$(phone 'sed -n "s/^VERSION_ID=//p" /etc/sailfish-release; uname -m' 2>/dev/null); then
+    local pver parch
+    pver=$(sed -n 1p <<<"$rel"); parch=$(sed -n 2p <<<"$rel")
+    info "  Sailfish OS $pver on $parch"
+    [[ "$pver" == "$SFOS_VERSION" ]] || warn "phone runs $pver but SFOS_VERSION=$SFOS_VERSION (fine if no builder image for $pver exists; see README)"
+    case "$parch/$SFOS_ARCH" in aarch64/aarch64|armv7*/armv7hl|i?86/i486|x86_64/i486) ;; *) warn "phone arch $parch vs SFOS_ARCH=$SFOS_ARCH"; ok=0 ;; esac
+  else
+    warn "cannot ssh to $PHONE_USER@$PHONE_HOST (developer mode + SSH enabled? key installed?)"; ok=0
+  fi
+  ((ok)) && info "all good" || die "fix the warnings above"
+}
+
+# new <svc> <package> [git-url] [ref]
+cmd_new() {
+  local svc="${1:?usage: sfos new <service> <package> [git-url] [ref]}" pkg="${2:?package name required}"
+  local url="${3:-}" ref="${4:-}"
+  [[ -e "$SERVICES/$svc" ]] && die "services/$svc already exists"
+  load_device
+  local ver=""
+  if [[ -z "$ref" ]]; then
+    ver=$(phone "rpm -q --qf '%{VERSION}' $(printf '%q' "$pkg")" 2>/dev/null) || die "package $pkg not installed on phone (or phone unreachable); pass git-url and ref explicitly"
+    info "installed on phone: $pkg $ver"
+  fi
+  url="${url:-https://github.com/sailfishos/$pkg.git}"
+  info "checking $url"
+  local tags
+  tags=$(git ls-remote --tags --refs "$url" 2>/dev/null) || die "cannot read $url; pass git-url explicitly"
+  if [[ -z "$ref" ]]; then
+    # The builder derives the RPM version from `git describe`, so the ref must be a plain version tag.
+    if sed 's#.*refs/tags/##' <<<"$tags" | grep -qxF -- "$ver"; then ref="$ver"
+    else
+      warn "no tag matching installed version $ver; latest tags:"
+      sed 's#.*refs/tags/##' <<<"$tags" | grep -E "^[0-9]" | sort -V | tail -5 >&2
+      die "pass ref explicitly: sfos new $svc $pkg $url <ref>"
+    fi
+  fi
+  info "upstream ref: $ref"
+  local units=""
+  units=$(phone "rpm -ql $(printf '%q' "$pkg") | sed -n 's#^/usr/lib/systemd/system/\([^/]*\.service\)\$#\1#p' | tr '\n' ' '" 2>/dev/null || true)
+  local uunits=""
+  uunits=$(phone "rpm -ql $(printf '%q' "$pkg") | sed -n 's#^/usr/lib/systemd/user/\([^/]*\.service\)\$#\1#p' | tr '\n' ' '" 2>/dev/null || true)
+  mkdir -p "$SERVICES/$svc/patches"
+  cat >"$SERVICES/$svc/service.conf" <<EOF
+# Upstream source and the ref (tag/commit) matching the package on the phone.
+UPSTREAM_URL="$url"
+UPSTREAM_REF="$ref"
+# Binary packages to install on the phone (only these are deployed from the build).
+PACKAGES="$pkg"
+# SPEC file under rpm/ to build (empty: the first one).
+SPEC=""
+# systemd units restarted after deploy: system units and user-session units.
+SYSTEM_UNITS="${units% }"
+USER_UNITS="${uunits% }"
+# Extra zypper repos the build needs (space separated URLs).
+EXTRA_REPOS=""
+EOF
+  touch "$SERVICES/$svc/patches/.keep"
+  info "created services/$svc/service.conf, review it, then: ./sfos checkout $svc"
+}
+
+# checkout <svc>: fresh upstream clone at UPSTREAM_REF on branch 'patched', with the series applied.
+cmd_checkout() {
+  load_service "$1"
+  if [[ -d "$SRC/.git" ]]; then
+    if [[ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]] || \
+       [[ "$(git -C "$SRC" rev-list --count "$UPSTREAM_REF..HEAD" 2>/dev/null || echo 0)" != "$(find "$SVC_DIR/patches" -name '*.patch' | wc -l)" ]]; then
+      [[ "${FORCE:-}" == 1 ]] || die "work/$SVC has changes not exported to patches/. Run './sfos export $SVC' first, or FORCE=1 to discard"
+    fi
+    info "updating work/$SVC"
+    git -C "$SRC" fetch -q --tags origin
+  else
+    info "cloning $UPSTREAM_URL"
+    mkdir -p "$WORK"
+    git clone -q "$UPSTREAM_URL" "$SRC"
+  fi
+  git -C "$SRC" checkout -q -f -B patched "$UPSTREAM_REF"
+  git -C "$SRC" clean -qfdx -e RPMS
+  git -C "$SRC" submodule -q update --init --recursive
+  local p n=0
+  for p in "$SVC_DIR"/patches/*.patch; do
+    [[ -e "$p" ]] || continue
+    git -C "$SRC" am -q --3way "$p" || die "patch $(basename "$p") does not apply; resolve in work/$SVC (git am --continue), then './sfos export $SVC'"
+    n=$((n + 1))
+  done
+  info "work/$SVC at $UPSTREAM_REF + $n patch(es) on branch 'patched'"
+}
+
+# export <svc>: write commits on top of UPSTREAM_REF back to patches/.
+cmd_export() {
+  load_service "$1"
+  [[ -d "$SRC/.git" ]] || die "no checkout; run './sfos checkout $SVC'"
+  [[ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]] || die "work/$SVC has uncommitted changes: commit them first"
+  find "$SVC_DIR/patches" -name '*.patch' -delete
+  mkdir -p "$SVC_DIR/patches"
+  git -C "$SRC" format-patch -q --no-signature --zero-commit --no-numbered -o "$SVC_DIR/patches" "$UPSTREAM_REF..HEAD"
+  info "exported $(find "$SVC_DIR/patches" -name '*.patch' | wc -l) patch(es) to services/$SVC/patches"
+}
+
+cmd_build() {
+  load_service "$1"; load_device
+  [[ -d "$SRC/.git" ]] || cmd_checkout "$SVC"
+  [[ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]] || warn "building with uncommitted changes in work/$SVC"
+  local args=(-b "$SVC" -v sfos-patches)
+  [[ -n "$SPEC" ]] && args+=(-s "$SPEC")
+  local r; for r in $EXTRA_REPOS; do args+=(-r "$r"); done
+  rm -rf "$SRC/RPMS"
+  info "building $SVC with $BUILDER_IMAGE (emulated builds are slow)"
+  podman run --rm --pull=missing -v "$SRC:/source:z" "$BUILDER_IMAGE" buildrpm "${args[@]}"
+  info "built:"; ls -1 "$SRC/RPMS"/*.rpm
+}
+
+# Built RPMs that belong to PACKAGES.
+selected_rpms() {
+  local f name p
+  for f in "$SRC"/RPMS/*.rpm; do
+    [[ -e "$f" && "$f" != *.src.rpm ]] || continue
+    name=$(rpm -qp --nosignature --qf '%{NAME}' "$f" 2>/dev/null)
+    for p in $PACKAGES; do [[ "$name" == "$p" ]] && printf '%s\n' "$f"; done
+  done
+}
+
+restart_units() {
+  local u
+  for u in $SYSTEM_UNITS; do printf 'systemctl daemon-reload; systemctl try-restart %q; ' "$u"; done
+}
+
+restart_user_units() {
+  [[ -n "$USER_UNITS" ]] || return 0
+  info "restarting user units: $USER_UNITS"
+  # shellcheck disable=SC2086
+  phone "systemctl --user daemon-reload; systemctl --user try-restart $USER_UNITS"
+}
+
+cmd_deploy() {
+  load_service "$1"; load_device
+  mapfile -t rpms < <(selected_rpms)
+  ((${#rpms[@]})) || die "no built RPMs for packages '$PACKAGES' in work/$SVC/RPMS; run './sfos build $SVC'"
+  info "uploading: $(printf '%s ' "${rpms[@]##*/}")"
+  phone "mkdir -p $REMOTE_DIR/$SVC && rm -f $REMOTE_DIR/$SVC/*.rpm"
+  scp -q "${SSH_OPTS[@]}" "${rpms[@]}" "$PHONE_USER@$PHONE_HOST:$REMOTE_DIR/$SVC/"
+  info "installing as root (devel-su prompts for the developer password)"
+  phone_root "set -e; rpm -Uvh --force $REMOTE_DIR/$SVC/*.rpm; $(restart_units)"
+  restart_user_units
+  phone "rpm -q $PACKAGES"
+}
+
+# restore <svc>: reinstall the stock packages from the Jolla repositories.
+cmd_restore() {
+  load_service "$1"; load_device
+  info "reinstalling stock $PACKAGES from the phone's repositories"
+  phone_root "set -e; d=$REMOTE_DIR/$SVC/stock; rm -rf \$d; mkdir -p \$d; pkcon -p download \$d $PACKAGES >/dev/null; rpm -Uvh --oldpackage --force \$d/*.rpm; $(restart_units)"
+  restart_user_units
+  phone "rpm -q $PACKAGES"
+}
+
+cmd_status() {
+  load_device
+  local d
+  for d in "$SERVICES"/*/; do
+    [[ -f "$d/service.conf" ]] || continue
+    load_service "$(basename "$d")"
+    printf '%-20s %s + %s patch(es)\n' "$SVC" "$UPSTREAM_REF" "$(find "$SVC_DIR/patches" -name '*.patch' | wc -l)"
+    # shellcheck disable=SC2086
+    phone "rpm -q --qf '  phone: %{NAME}-%{VERSION}-%{RELEASE} (%{VENDOR})\n' $PACKAGES" 2>/dev/null || echo "  phone: unreachable"
+  done
+}
+
+cmd_shell() {
+  load_service "$1"; load_device
+  podman run --rm -it -v "$SRC:/source:z" "$BUILDER_IMAGE" bash
+}
+
+usage() {
+  cat <<'EOF'
+usage: ./sfos <command> [args]
+
+  doctor                      check host tools, builder image and phone access
+  new <svc> <pkg> [url] [ref] add a service; ref defaults to the version installed on the phone
+  checkout <svc>              clone upstream at the ref and apply the patch series (FORCE=1 discards work)
+  export <svc>                save commits in work/<svc> as services/<svc>/patches/*.patch
+  build <svc>                 build RPMs in the podman builder into work/<svc>/RPMS
+  deploy <svc>                install the built packages on the phone and restart their units
+  restore <svc>               reinstall the stock packages on the phone
+  status                      list services and what the phone has installed
+  shell <svc>                 open a shell in the builder with work/<svc> at /source
+EOF
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  doctor|new|checkout|export|build|deploy|restore|status|shell) "cmd_$cmd" "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac

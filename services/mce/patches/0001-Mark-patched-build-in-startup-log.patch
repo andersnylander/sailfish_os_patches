@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sfos-patches <sfos-patches@localhost>
+Date: Sun, 13 Dec 2026 17:43:00 +0100
+Subject: [PATCH] Mark patched build in startup log
+
+Example patch: proves a locally built mce is the one running.
+Check with: journalctl -u mce | grep sfos-patches
+---
+ mce.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/mce.c b/mce.c
+index c032268..55a4e90 100644
+--- a/mce.c
++++ b/mce.c
+@@ -1020,7 +1020,7 @@ int main(int argc, char **argv)
+ #endif
+ 
+ 	/* Identify mce version & flavor on start up */
+-	mce_log(LL_WARN, "MCE %s (%s) starting up",
++	mce_log(LL_WARN, "MCE %s (%s) starting up [sfos-patches]",
+ 		G_STRINGIFY(PRG_VERSION),
+ 		(LL_DEVEL == LL_EXTRA) ? "devel" : "release");
+ 
