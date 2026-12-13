@@ -60,7 +60,10 @@ phone_root() {
   local script="$1" quoted
   quoted=$(printf '%q' "$script")
   case "$PHONE_ROOT" in
-    devel-su) ssh -t "${SSH_OPTS[@]}" "$PHONE_USER@$PHONE_HOST" "devel-su sh -c $quoted" ;;
+    devel-su)
+      [[ -t 0 ]] || die "devel-su needs a terminal to ask for the developer password. Run this in a real
+  terminal, or set up root SSH with a key and PHONE_ROOT=root (see README, one-time setup step 2)"
+      ssh -t "${SSH_OPTS[@]}" "$PHONE_USER@$PHONE_HOST" "devel-su sh -c $quoted" ;;
     root)     ssh "${SSH_OPTS[@]}" "root@$PHONE_HOST" "sh -c $quoted" ;;
     *)        die "PHONE_ROOT must be devel-su or root" ;;
   esac
