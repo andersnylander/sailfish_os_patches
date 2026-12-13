@@ -1,0 +1,13 @@
+[Unit]
+Description=Crusty Player MPRIS/Bluetooth probe (temporary, for debugging)
+After=lipstick.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/defaultuser/.local/bin/mpris-probe.sh
+KillMode=control-group
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=post-user-session.target

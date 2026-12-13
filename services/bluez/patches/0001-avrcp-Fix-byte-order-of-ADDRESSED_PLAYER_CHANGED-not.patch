@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simon Mikuda <simon.mikuda@streamunlimited.com>
+Date: Sun, 22 Nov 2026 11:57:26 +0100
+Subject: [PATCH] avrcp: Fix byte order of ADDRESSED_PLAYER_CHANGED
+ notification
+
+The Player Id and UID Counter of the CHANGED response were copied in
+host byte order, so on a little endian host player 1 is announced as
+player 256. The interim response already sends them in big endian.
+
+To reproduce, register for EVENT_ADDRESSED_PLAYER_CHANGED and send
+SetAddressedPlayer for player 1:
+
+  AV/C: Interim  AVRCP: RegisterNotification  EventID: 0x0b
+      (EVENT_ADDRESSED_PLAYER_CHANGED)
+  btmon:         PlayerID: 0x0001 (1)
+  btmon: AV/C: Control  AVRCP: SetAddressedPlayer pt Single len 0x0002
+  btmon:         PlayerID: 0x0001 (1)
+  btmon: AV/C: Changed  AVRCP: RegisterNotification pt Single len 0x0005
+  btmon:         EventID: 0x0b (EVENT_ADDRESSED_PLAYER_CHANGED)
+  btmon:         PlayerID: 0x0100 (256)
+
+Backported from https://github.com/bluez/bluez/pull/2871 (mailing-list
+series "AVRCP browsing fixes"), commit 59dc41598363, unchanged. Only this
+fix is taken from the series.
+
+Fixes: 4827d6b61fd4 ("audio/avrcp: Add Set Addressed Player support")
+Assisted-by: Claude:claude-opus-5-5
+---
+ profiles/audio/avrcp.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/profiles/audio/avrcp.c b/profiles/audio/avrcp.c
+index 819a9b161..0faa04415 100644
+--- a/profiles/audio/avrcp.c
++++ b/profiles/audio/avrcp.c
+@@ -834,8 +834,8 @@ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
+ 		break;
+ 	case AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED:
+ 		size = 5;
+-		memcpy(&pdu->params[1], &player->id, sizeof(uint16_t));
+-		memcpy(&pdu->params[3], &player->uid_counter, sizeof(uint16_t));
++		put_be16(player->id, &pdu->params[1]);
++		put_be16(player->uid_counter, &pdu->params[3]);
+ 		break;
+ 	case AVRCP_EVENT_AVAILABLE_PLAYERS_CHANGED:
+ 		size = 1;

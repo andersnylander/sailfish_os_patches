@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anders Nylander <anders.nylander88@proton.me>
+Date: Sun, 13 Dec 2026 19:03:37 +0100
+Subject: [PATCH] avrcp: Don't notify a change when the addressed player is set
+ again
+
+SetAddressedPlayer for the player that is already addressed sent
+ADDRESSED_PLAYER_CHANGED and rejected all pending player notifications
+with Addressed Player Changed, although nothing changed. A car head unit
+(LG Innotek) sends SetAddressedPlayer with the id from the interim
+response right after connecting, then re-registers only
+ADDRESSED_PLAYER_CHANGED, so it never gets playback status or track
+changes again: no track info, and pause doesn't work.
+
+  > RegisterNotification ADDRESSED_PLAYER_CHANGED  < Interim PlayerID 3
+  > SetAddressedPlayer PlayerID 3                  < Accepted Success
+  < Changed ADDRESSED_PLAYER_CHANGED PlayerID 3
+  < Rejected RegisterNotification: Addressed Player Changed (x5)
+
+Accept the request without the change notification when the player is
+already the session's addressed player. Sailfish OS local patch, not
+from upstream.
+---
+ profiles/audio/avrcp.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/profiles/audio/avrcp.c b/profiles/audio/avrcp.c
+index 0faa04415..e2b0a39d0 100644
+--- a/profiles/audio/avrcp.c
++++ b/profiles/audio/avrcp.c
+@@ -1910,6 +1910,13 @@ static uint8_t avrcp_handle_set_addressed_player(struct avrcp *session,
+ 		goto err;
+ 	}
+ 
++	/* Selecting the player that is already addressed changes nothing:
++	 * don't send ADDRESSED_PLAYER_CHANGED or reject the controller's
++	 * pending notifications, some controllers never register them again.
++	 */
++	if (player == target_get_player(session))
++		return AVC_CTYPE_ACCEPTED;
++
+ 	/* Don't emit player changed immediately since PTS expect the
+ 	 * response of SetAddressedPlayer before the event.
+ 	 */
