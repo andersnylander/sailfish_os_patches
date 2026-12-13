@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anders Nylander <anders.nylander88@proton.me>
+Date: Sun, 13 Dec 2026 19:59:25 +0100
+Subject: [PATCH] obexd: Fix pixel attribute format in cover art image
+ properties
+
+The image-properties document gave the native image size as WxH, for
+example pixel="640x640". BIP writes image dimensions as W*H
+("640*640"), and the BlueZ 5.88 BIP client rejects anything else:
+GetImageProperties failed on its pixel attribute (and the 5.88 client
+then crashed in its error path).
+
+Local fix on top of "Add cover art support" (bluez/bluez#2644).
+---
+ obexd/plugins/bip-avrcp.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/obexd/plugins/bip-avrcp.c b/obexd/plugins/bip-avrcp.c
+index ffa192136..5abe378f1 100644
+--- a/obexd/plugins/bip-avrcp.c
++++ b/obexd/plugins/bip-avrcp.c
+@@ -398,7 +398,7 @@ static void *cover_art_open_properties(const char *name, int oflag,
+ 	props = g_string_new("<image-properties version=\"1.0\" handle=\"");
+ 	g_string_append_printf(props, "%s\">\n", name);
+ 	g_string_append_printf(props,
+-		"<native encoding=\"JPEG\" pixel=\"%ux%u\" size=\"%zu\"/>\n",
++		"<native encoding=\"JPEG\" pixel=\"%u*%u\" size=\"%zu\"/>\n",
+ 		width, height, obj->size);
+ 	g_string_append(props, "</image-properties>\n");
+ 

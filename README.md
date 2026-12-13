@@ -5,7 +5,8 @@ builds them on a Linux PC and installs them on a phone over SSH.
 
 The main content right now is a **BlueZ fix for car head units that show no
 track info and can't pause** when a media player is already running as the
-phone connects.
+phone connects. The `feature/bluez-cover-art` branch adds **album art for
+cars** on top of it ([Album art](#album-art-cover-art)).
 
 This is a personal project, not affiliated with Jolla or Tesla. It has been
 tested on one phone in one car, a 2019 Tesla Model 3 (details
@@ -74,11 +75,49 @@ Selecting a different player still behaves as before.
 - Tested in one car (Tesla Model 3) with one player app. Other head units may behave
   differently; some may even rely on the old behaviour (unlikely, but
   untested).
-- BlueZ 5.87 does not implement `SetBrowsedPlayer` or cover art in the target
-  role, so cars still get "Invalid Command" for browsing and get no album art.
-  These patches don't change that.
+- BlueZ 5.87 does not implement `SetBrowsedPlayer` in the target role, so cars
+  still get "Invalid Command" for browsing. These patches don't change that.
+- No album art without patches 0003 and 0004 (see [Album art](#album-art-cover-art)).
 - A Sailfish OS update that ships a newer BlueZ replaces this build, and the
   bug comes back until the patches are rebuilt on the new version.
+
+## Album art (cover art)
+
+Patches 0003 and 0004 let cars (and other AVRCP controllers) fetch the album
+art of the playing track. Stock BlueZ 5.87 doesn't support this in the phone's
+role: its AVRCP target record advertises features 0x0009, without the cover
+art bit.
+
+| Patch | Origin | What it does |
+|---|---|---|
+| `0003-Add-cover-art-support.patch` | Upstream proposal by Jan-Michael Brummer ([bluez/bluez#2644](https://github.com/bluez/bluez/pull/2644), October 2026), unchanged. Not merged upstream as of December 2026. | Adds a BIP "Cover Art" server to obexd, advertises it in the AVRCP target record, and sends an image handle with the track info. |
+| `0004-obexd-Fix-pixel-attribute-format-in-cover-art-image-.patch` | Local to this repo. | The image properties gave the size as `700x700`; BIP writes `700*700`. BlueZ's own BIP client rejected the `x` form (and BlueZ 5.88's client crashed on it). |
+
+How it works: the image handle is derived from the player's MPRIS
+`mpris:artUrl`, and obexd serves that file when the car asks for the handle.
+So it only works with players that:
+
+- set `mpris:artUrl` to a **`file://` URL** (other URLs are ignored), and
+- point it at a **JPEG of at most 1 MB**. The file is sent as it is, without
+  conversion or scaling, and always announced as JPEG.
+
+obexd (`obex.service`, a user service) must be running; it serves the images.
+
+**After deploying this build, reboot the phone.** In testing, restarting
+bluetoothd while obexd was not running left the phone without its A2DP audio
+source record (no Bluetooth audio at all) until a reboot. Deploying the same
+build followed by a reboot worked.
+
+Tested:
+
+- With this PC (BlueZ 5.88, Fedora's obexd as the BIP client): the track info
+  carried the image handle, the image properties were `JPEG`, `700*700`,
+  `167918` bytes, and the downloaded image was byte-identical to the player's
+  cover file.
+- In the car (Tesla Model 3): album art shows. The car doesn't request it for
+  every track; that looks like the car's own choice, as the phone offers a
+  handle each time.
+- Bluetooth audio (A2DP) with this build after a reboot.
 
 ## Requirements
 
@@ -164,9 +203,10 @@ is not used.
    ./sfos status
    ```
 
-   The phone should report `bluez5-5.87+git3+2+g…` with vendor
-   `sfos-patches`. Then test in the car: start a player, let the car connect,
-   and check that track info shows and pause works.
+   The phone should report `bluez5-5.87+git3+2+g…` (`+4+g…` with album art)
+   with vendor `sfos-patches`. If you installed the album art build, reboot the
+   phone now (see [Album art](#album-art-cover-art)). Then test in the car: start a
+   player, let the car connect, and check that track info shows and pause works.
 
 ## Risks and undoing it
 
@@ -216,11 +256,12 @@ Only 5.87+git3 on Sailfish OS 5.2.0.22 has been tested.
 |---|---|
 | Phone | Jolla Phone (jp2601, aarch64) |
 | OS | Sailfish OS 5.2.0.22 (Finlayson), kernel 6.12.38-4k |
-| BlueZ | `bluez5` 5.87+git3 (Jolla release 1.17.1) + the two patches |
+| BlueZ | `bluez5` 5.87+git3 (Jolla release 1.17.1) + patches 0001–0002 (car fix), and 0001–0004 (with album art) |
 | Bluetooth bridge | `bluebinder` 1.0.20 |
 | MPRIS | `amber-mpris` 1.2.10; players are forwarded to BlueZ by `mpris-proxy` (user service from `bluez5`) |
 | Car | Tesla Model 3 (2019), car software up to date as of 13 December 2026. Its Bluetooth module is made by LG Innotek. It is an AVRCP controller that sends `SetAddressedPlayer` right after connecting. |
-| Player app | One native MPRIS player app. Before the fix, Jolla Media and an Android app (through App Support) showed the same bug; they have not been re-tested with the fix. |
+| Album art | Tested with this PC as the controller (BlueZ 5.88) and in the car; see [Album art](#album-art-cover-art). |
+| Player app | One native MPRIS player app that provides `file://` JPEG cover art. Before the fix, Jolla Media and an Android app (through App Support) showed the same bug; they have not been re-tested with the fix. |
 | Build host | Fedora-based Linux 45, x86_64, podman 6.2.1, qemu-user-static 11.1.3 |
 | Builder image | `ghcr.io/sailfishos-open/docker-sailfishos-builder-aarch64:5.2.0.15` (`sha256:3238a843…`), repositories switched to 5.2.0.22 |
 
@@ -313,8 +354,10 @@ phone.
 
 - Patch 0001 is by Simon Mikuda, taken unchanged from the BlueZ mailing-list
   series mirrored as bluez/bluez#2871.
+- Patch 0003 is by Jan-Michael Brummer, taken unchanged from his "Add cover art
+  support" posting, mirrored as bluez/bluez#2644.
 - The BlueZ patches modify BlueZ and are under its licence, GPL-2.0-or-later.
 - Everything else in this repository (the `sfos` tool, `tools/`, this README) is
   under the [MIT licence](LICENSE).
-- The `sfos` tool, patch 0002 and this README were written with the help of
+- The `sfos` tool, patches 0002 and 0004 and this README were written with the help of
   Claude (an AI assistant) and tested by the author on the hardware above.
