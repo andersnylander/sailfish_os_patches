@@ -5,8 +5,8 @@ builds them on a Linux PC and installs them on a phone over SSH.
 
 The main content right now is a **BlueZ fix for car head units that show no
 track info and can't pause** when a media player is already running as the
-phone connects. The `feature/bluez-cover-art` branch adds **album art for
-cars** on top of it ([Album art](#album-art-cover-art)).
+phone connects. The same build also adds **album art for cars**
+([Album art](#album-art-cover-art)).
 
 This is a personal project, not affiliated with Jolla or Tesla. It has been
 tested on one phone in one car, a 2019 Tesla Model 3 (details
@@ -103,6 +103,9 @@ So it only works with players that:
 
 obexd (`obex.service`, a user service) must be running; it serves the images.
 
+To build only the car fix without album art, delete patches 0003 and 0004
+and commit that before building (`./sfos build` only builds committed state).
+
 **After deploying this build, reboot the phone.** In testing, restarting
 bluetoothd while obexd was not running left the phone without its A2DP audio
 source record (no Bluetooth audio at all) until a reboot. Deploying the same
@@ -196,6 +199,7 @@ is not used.
    `bluez5-tools-hciattach` to the phone, installs them as root and restarts
    `bluetooth.service`. Connected Bluetooth devices disconnect briefly.
    The other built packages (libs, tests, debug info) are not installed.
+   **Then reboot the phone** (see [Album art](#album-art-cover-art) for why).
 
 6. Check it:
 
@@ -203,10 +207,9 @@ is not used.
    ./sfos status
    ```
 
-   The phone should report `bluez5-5.87+git3+2+g…` (`+4+g…` with album art)
-   with vendor `sfos-patches`. If you installed the album art build, reboot the
-   phone now (see [Album art](#album-art-cover-art)). Then test in the car: start a
-   player, let the car connect, and check that track info shows and pause works.
+   The phone should report `bluez5-5.87+git3+4+g…` with vendor
+   `sfos-patches`. Then test in the car: start a player, let the car connect,
+   and check that track info shows, pause works and album art appears.
 
 ## Risks and undoing it
 
@@ -256,7 +259,7 @@ Only 5.87+git3 on Sailfish OS 5.2.0.22 has been tested.
 |---|---|
 | Phone | Jolla Phone (jp2601, aarch64) |
 | OS | Sailfish OS 5.2.0.22 (Finlayson), kernel 6.12.38-4k |
-| BlueZ | `bluez5` 5.87+git3 (Jolla release 1.17.1) + patches 0001–0002 (car fix), and 0001–0004 (with album art) |
+| BlueZ | `bluez5` 5.87+git3 (Jolla release 1.17.1) + patches 0001–0002 (car fix, tested alone first), then 0001–0004 (with album art) |
 | Bluetooth bridge | `bluebinder` 1.0.20 |
 | MPRIS | `amber-mpris` 1.2.10; players are forwarded to BlueZ by `mpris-proxy` (user service from `bluez5`) |
 | Car | Tesla Model 3 (2019), car software up to date as of 13 December 2026. Its Bluetooth module is made by LG Innotek. It is an AVRCP controller that sends `SetAddressedPlayer` right after connecting. |
