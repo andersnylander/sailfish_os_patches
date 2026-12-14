@@ -1,6 +1,6 @@
 # Debugging tools for the phone
 
-Recovered from the Crusty Player AVRCP investigation (December 2026).
+Used in the car AVRCP investigation (December 2026).
 
 - `btmon-start.sh` / `btmon-stop.sh`: Bluetooth HCI capture that keeps running
   without SSH, a terminal or Wi-Fi. `btmon` runs as a transient system service

@@ -1,5 +1,5 @@
 [Unit]
-Description=Crusty Player MPRIS/Bluetooth probe (temporary, for debugging)
+Description=MPRIS/Bluetooth probe (temporary, for debugging)
 After=lipstick.service
 
 [Service]

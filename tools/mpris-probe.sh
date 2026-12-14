@@ -1,5 +1,5 @@
 #!/bin/bash
-# Crusty Player debugging: logs MPRIS players, what mpris-proxy forwards to BlueZ,
+# AVRCP debugging: logs MPRIS players, what mpris-proxy forwards to BlueZ,
 # BlueZ device/player signals and mpris-proxy restarts. Remove when done.
 LOG=/home/defaultuser/mpris-probe.log
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/100000/dbus/user_bus_socket
