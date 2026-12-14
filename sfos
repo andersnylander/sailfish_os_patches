@@ -42,7 +42,7 @@ load_service() {
   SVC_DIR="$SERVICES/$svc"
   SRC="$WORK/$svc"
   [[ -f "$SVC_DIR/service.conf" ]] || die "unknown service '$svc' (no $SVC_DIR/service.conf)"
-  UPSTREAM_URL="" UPSTREAM_REF="" PACKAGES="" SPEC="" SYSTEM_UNITS="" USER_UNITS="" EXTRA_REPOS=""
+  UPSTREAM_URL="" UPSTREAM_REF="" UPSTREAM_SUBMODULE="" PACKAGES="" SPEC="" SYSTEM_UNITS="" USER_UNITS="" EXTRA_REPOS=""
   # shellcheck source=/dev/null
   . "$SVC_DIR/service.conf"
   [[ -n "$UPSTREAM_URL" && -n "$UPSTREAM_REF" ]] || die "$svc: UPSTREAM_URL and UPSTREAM_REF must be set"
@@ -128,6 +128,16 @@ cmd_new() {
     fi
   fi
   info "upstream ref: $ref"
+  # Submodule upstream/<owner>-<repo>, pinned at the ref. Its URL is meant to become your fork.
+  local sub="" repo="${url%.git}"
+  if [[ "${NO_SUBMODULE:-}" != 1 ]]; then
+    repo="${repo%/}"; sub="upstream/$(basename "$(dirname "$repo")")-$(basename "$repo")"
+    [[ -e "$ROOT/$sub" ]] || git -C "$ROOT" submodule add -q "$url" "$sub" || die "git submodule add $url failed"
+    git -C "$ROOT/$sub" fetch -q --tags origin
+    git -C "$ROOT/$sub" checkout -q --detach "$ref^{commit}" || die "$ref not found in $url"
+    git -C "$ROOT" add "$sub"
+    info "added submodule $sub at $ref (point it at your fork: see README)"
+  fi
   local units=""
   units=$(phone "rpm -ql $(printf '%q' "$pkg") | sed -n 's#^/usr/lib/systemd/system/\([^/]*\.service\)\$#\1#p' | tr '\n' ' '" 2>/dev/null || true)
   local uunits=""
@@ -137,6 +147,8 @@ cmd_new() {
 # Upstream source and the ref (tag/commit) matching the package on the phone.
 UPSTREAM_URL="$url"
 UPSTREAM_REF="$ref"
+# Submodule holding the upstream repo (its URL: your fork), pinned at UPSTREAM_REF.
+UPSTREAM_SUBMODULE="$sub"
 # Binary packages to install on the phone (only these are deployed from the build).
 PACKAGES="$pkg"
 # SPEC file under rpm/ to build (empty: the first one).
@@ -151,21 +163,49 @@ EOF
   info "created services/$svc/service.conf, review it, then: ./sfos checkout $svc"
 }
 
+# Where checkout gets the upstream history: the pinned submodule (local, and checked against
+# UPSTREAM_REF) or, without one, UPSTREAM_URL. Sets FETCH_FROM and FORK_URL.
+upstream_source() {
+  FETCH_FROM="$UPSTREAM_URL" FORK_URL=""
+  [[ -n "$UPSTREAM_SUBMODULE" ]] || return 0
+  git -C "$ROOT" -c advice.detachedHead=false submodule -q update --init -- "$UPSTREAM_SUBMODULE" || die "cannot fetch submodule $UPSTREAM_SUBMODULE"
+  local sub="$ROOT/$UPSTREAM_SUBMODULE" pin want
+  pin=$(git -C "$ROOT" rev-parse "HEAD:$UPSTREAM_SUBMODULE" 2>/dev/null || git -C "$sub" rev-parse HEAD)
+  git -C "$sub" rev-parse -q --verify "$UPSTREAM_REF^{commit}" >/dev/null || git -C "$sub" fetch -q --tags origin
+  want=$(git -C "$sub" rev-parse "$UPSTREAM_REF^{commit}") || die "$UPSTREAM_REF not found in $UPSTREAM_SUBMODULE"
+  [[ "$pin" == "$want" ]] || die "submodule $UPSTREAM_SUBMODULE is pinned at ${pin:0:9}, but UPSTREAM_REF $UPSTREAM_REF is ${want:0:9}: check out $UPSTREAM_REF in it and commit the pin"
+  FETCH_FROM="$sub"
+  FORK_URL=$(git -C "$ROOT" config -f .gitmodules "submodule.$UPSTREAM_SUBMODULE.url")
+}
+
+# Remotes in work/<svc>: origin = your fork (push branches there for pull requests),
+# upstream = the original repository.
+set_work_remotes() {
+  git -C "$SRC" remote set-url origin "${FORK_URL:-$UPSTREAM_URL}"
+  if git -C "$SRC" remote get-url upstream >/dev/null 2>&1; then
+    git -C "$SRC" remote set-url upstream "$UPSTREAM_URL"
+  else
+    git -C "$SRC" remote add upstream "$UPSTREAM_URL"
+  fi
+}
+
 # checkout <svc>: fresh upstream clone at UPSTREAM_REF on branch 'patched', with the series applied.
 cmd_checkout() {
   load_service "$1"
+  upstream_source
   if [[ -d "$SRC/.git" ]]; then
     if [[ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]] || \
        [[ "$(git -C "$SRC" rev-list --count "$UPSTREAM_REF..HEAD" 2>/dev/null || echo 0)" != "$(find "$SVC_DIR/patches" -name '*.patch' | wc -l)" ]]; then
       [[ "${FORCE:-}" == 1 ]] || die "work/$SVC has changes not exported to patches/. Run './sfos export $SVC' first, or FORCE=1 to discard"
     fi
     info "updating work/$SVC"
-    git -C "$SRC" fetch -q --tags origin
+    git -C "$SRC" fetch -q --tags "$FETCH_FROM"
   else
-    info "cloning $UPSTREAM_URL"
+    info "cloning ${FETCH_FROM#"$ROOT/"}"
     mkdir -p "$WORK"
-    git clone -q "$UPSTREAM_URL" "$SRC"
+    git -c advice.detachedHead=false clone -q "$FETCH_FROM" "$SRC"
   fi
+  set_work_remotes
   git -C "$SRC" checkout -q -f -B patched "$UPSTREAM_REF"
   plain_version_tag
   git -C "$SRC" clean -qfdx -e RPMS

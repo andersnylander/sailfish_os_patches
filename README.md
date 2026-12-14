@@ -104,7 +104,8 @@ is not used.
 
 ## Installing the fix
 
-1. Clone this repository and enter it.
+1. Clone this repository and enter it. You don't need `--recurse-submodules`:
+   `./sfos checkout` fetches the one upstream repository it needs.
 
 2. Create the settings file and edit it:
 
@@ -137,8 +138,8 @@ is not used.
    ./sfos build bluez
    ```
 
-   This clones Jolla's BlueZ source at `sailfish/5.87+git3`, applies the
-   patches, and builds the packages in a container. The first run downloads
+   This fetches Jolla's BlueZ source (the `upstream/sailfishos-bluez5`
+   submodule, pinned at `sailfish/5.87+git3`), applies the patches, and builds the packages in a container. The first run downloads
    the builder image. The BlueZ build took about 10 minutes on the author's
    laptop. The build is saved in `artifacts/bluez/<date>-<time>-<commit>/`
    (packages, `build.log`, and `build.info` describing what went into it).
@@ -237,17 +238,18 @@ sfos                          the tool: ./sfos help
 device.env.example            phone and target settings, copied to device.env (gitignored)
 services/<svc>/service.conf   upstream URL, tag, packages to install, systemd units to restart
 services/<svc>/patches/       git format-patch series, applied in order
-work/<svc>/                   upstream checkout: branch "patched" = tag + patches (gitignored)
+upstream/<owner>-<repo>/      submodule: the upstream repository (a fork of it), pinned at the tag
+work/<svc>/                   checkout for editing and building: branch "patched" = tag + patches (gitignored)
 work/<svc>/RPMS/              output of the last build (gitignored)
 artifacts/<svc>/<id>/         every successful build, id = <date>-<time>-<commit> (gitignored)
-tools/                        btmon capture and MPRIS probe used to debug the BlueZ issue
+tools/                        btmon capture, MPRIS and volume probes used to debug on the phone
 ```
 
 | Command | What it does |
 |---|---|
 | `doctor` | Checks host tools, emulation, builder image and phone access. |
-| `new <svc> <pkg> [url] [ref]` | Adds a package. The ref defaults to the version installed on the phone; the URL to `github.com/sailfishos/<pkg>`. |
-| `checkout <svc>` | Clones upstream at the ref and applies the patches as commits. |
+| `new <svc> <pkg> [url] [ref]` | Adds a package and its upstream submodule (`NO_SUBMODULE=1` to skip). The ref defaults to the version installed on the phone; the URL to `github.com/sailfishos/<pkg>`. |
+| `checkout <svc>` | Clones the upstream submodule into `work/<svc>` at the ref and applies the patches as commits. |
 | `export <svc>` | Writes the commits in `work/<svc>` back to `services/<svc>/patches/`. |
 | `build <svc>` | Builds the committed state in the builder container and saves the build in `artifacts/<svc>/<id>/`. Refuses if this repo has uncommitted changes or `work/<svc>` differs from the committed patches. |
 | `builds <svc>` | Lists saved builds; `*` marks the one installed on the phone. |
@@ -261,6 +263,24 @@ To patch something: `./sfos checkout <svc>`, edit and `git commit` in
 If a commit doesn't build, fix it and amend: `git commit --amend` in
 `work/<svc>`, `./sfos export <svc>`, `git commit --amend` here, build again.
 Failed builds leave their log in `artifacts/<svc>/failed/`.
+
+Upstream repositories and pull requests:
+
+- Each upstream repository is a submodule in `upstream/`, pinned at the commit
+  the patches apply to. `checkout` refuses if the pin and `UPSTREAM_REF`
+  disagree; to move to a new version, check out the new tag in the submodule
+  and commit the pin together with the updated `UPSTREAM_REF` and patches.
+- The submodule URLs point at forks, so work can be pushed for pull requests
+  without write access upstream. In `work/<svc>`, `origin` is the fork and
+  `upstream` is the original (`UPSTREAM_URL`). To offer a patch upstream,
+  branch from upstream's main branch in `work/<svc>`, cherry-pick the commit,
+  push the branch to `origin` and open the pull request from the fork.
+- To use your own fork:
+  `git submodule set-url upstream/<owner>-<repo> <fork URL>`, then
+  `git submodule sync` and `./sfos checkout <svc>`.
+- `work/<svc>` is a separate clone, not the submodule itself: the build
+  container mounts only that folder, and a submodule keeps its git data in
+  this repository's `.git/`.
 
 How it builds:
 

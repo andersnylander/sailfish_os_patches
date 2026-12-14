@@ -2,6 +2,9 @@
 
 - See README.md. Everything goes through `./sfos`; patches live only in `services/<svc>/patches/`
   (`git format-patch` output), never as edits committed inside `work/` alone.
+- Upstream repositories are submodules in `upstream/` (URLs: the owner's forks), pinned at
+  `UPSTREAM_REF`; `work/<svc>` is cloned from them. Pull requests go from the fork (`origin` in
+  `work/<svc>`) to `upstream`. Never push to a fork or open a pull request without asking.
 - After editing in `work/<svc>`, commit there and run `./sfos export <svc>` before committing here.
 - `./sfos deploy` / `restore` change the phone's system packages: ask before running them.
 - Commit before building: `./sfos build` only builds committed state and saves every build in
