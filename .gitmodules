@@ -1,6 +1,6 @@
 [submodule "upstream/sailfishos-bluez5"]
 	path = upstream/sailfishos-bluez5
-	url = https://github.com/sailfishos/bluez5.git
+	url = https://github.com/andersnylander/bluez5.git
 [submodule "upstream/sailfishos-mce"]
 	path = upstream/sailfishos-mce
-	url = https://github.com/sailfishos/mce.git
+	url = https://github.com/andersnylander/mce.git
