@@ -14,6 +14,20 @@ tested on one phone in one car, a 2019 Tesla Model 3 (details
 system package on your phone: read [Risks and undoing it](#risks-and-undoing-it)
 before you install it.
 
+### Branches
+
+Each Sailfish OS release has its own branch, `sfos/<version>`, with patches
+rebased on the package versions that release ships:
+
+| Branch | Sailfish OS | BlueZ |
+|---|---|---|
+| `sfos/5.2.0.23` | 5.2.0.23 | 5.88+git2 |
+| `sfos/5.2.0.22` | 5.2.0.22 | 5.87+git3 |
+
+`main` is always the same commit as the branch for the newest release. Use
+the branch matching your phone (`/etc/sailfish-release`); this README
+describes the newest one.
+
 ## The BlueZ AVRCP fix
 
 ### Symptom
@@ -32,8 +46,8 @@ let the car connect, then start the player.
 
 Right after connecting, the car asks the phone which media player is
 "addressed" (active), then selects that same player with `SetAddressedPlayer`.
-BlueZ 5.87 (as shipped in Sailfish OS 5.2.0.22) treats this as a player
-change even though nothing changed: it sends `ADDRESSED_PLAYER_CHANGED` and
+BlueZ 5.87 (Sailfish OS 5.2.0.22) and 5.88 (5.2.0.23) treat this as a player
+change even though nothing changed: they send `ADDRESSED_PLAYER_CHANGED` and
 cancels all of the car's pending notifications with the error "Addressed
 Player Changed". The car then re-registers only `ADDRESSED_PLAYER_CHANGED`,
 never playback status or track changes again, so it never learns what is
@@ -57,7 +71,7 @@ why the workaround works.
 ### The patches
 
 In [`services/bluez/patches/`](services/bluez/patches/), applied on top of
-Jolla's `sailfish/5.87+git3` tag of
+Jolla's `sailfish/5.88+git2` tag of
 [sailfishos/bluez5](https://github.com/sailfishos/bluez5):
 
 | Patch | Origin | What it does |
@@ -75,7 +89,7 @@ Selecting a different player still behaves as before.
 - Tested in one car (Tesla Model 3) with one player app. Other head units may behave
   differently; some may even rely on the old behaviour (unlikely, but
   untested).
-- BlueZ 5.87 does not implement `SetBrowsedPlayer` in the target role, so cars
+- BlueZ 5.88 does not implement `SetBrowsedPlayer` in the target role, so cars
   still get "Invalid Command" for browsing. These patches don't change that.
 - No album art without patches 0003 and 0004 (see [Album art](#album-art-cover-art)).
 - A Sailfish OS update that ships a newer BlueZ replaces this build, and the
@@ -84,7 +98,7 @@ Selecting a different player still behaves as before.
 ## Album art (cover art)
 
 Patches 0003 and 0004 let cars (and other AVRCP controllers) fetch the album
-art of the playing track. Stock BlueZ 5.87 doesn't support this in the phone's
+art of the playing track. Stock BlueZ 5.88 doesn't support this in the phone's
 role: its AVRCP target record advertises features 0x0009, without the cover
 art bit.
 
@@ -140,9 +154,9 @@ is not used.
 - Sailfish OS with *Developer mode* on (Settings → Developer tools), a
   developer password set, and *Remote connection* (SSH) enabled.
 - Your PC's SSH key installed: `ssh-copy-id defaultuser@<phone-ip>`.
-- The patches are for BlueZ `5.87+git3`. Check what your phone has:
+- The patches are for BlueZ `5.88+git2`. Check what your phone has:
   `ssh defaultuser@<phone-ip> rpm -q bluez5`. If it isn't
-  `bluez5-5.87+git3-…`, see [Other BlueZ versions](#other-bluez-versions).
+  `bluez5-5.88+git2-…`, see [Other BlueZ versions](#other-bluez-versions).
 
 ## Installing the fix
 
@@ -161,8 +175,8 @@ is not used.
      version (`uname -m` and `/etc/sailfish-release` on the phone).
    - `BUILDER_VERSION`: only if no builder image exists for your exact
      version. Images are published for 4.6.0.13, 5.0.0.68, 5.1.0.11 and
-     5.2.0.15. For 5.2.0.22, set `BUILDER_VERSION=5.2.0.15`: the image's
-     package repositories are then switched to 5.2.0.22, so the build uses the
+     5.2.0.15. For 5.2.0.23, set `BUILDER_VERSION=5.2.0.15`: the image's
+     package repositories are then switched to 5.2.0.23, so the build uses the
      same libraries as your phone.
 
 3. Check the setup:
@@ -181,7 +195,7 @@ is not used.
    ```
 
    This fetches Jolla's BlueZ source (the `upstream/sailfishos-bluez5`
-   submodule, pinned at `sailfish/5.87+git3`), applies the patches, and builds the packages in a container. The first run downloads
+   submodule, pinned at `sailfish/5.88+git2`), applies the patches, and builds the packages in a container. The first run downloads
    the builder image. The BlueZ build took about 10 minutes on the author's
    laptop. The build is saved in `artifacts/bluez/<date>-<time>-<commit>/`
    (packages, `build.log`, and `build.info` describing what went into it).
@@ -207,7 +221,7 @@ is not used.
    ./sfos status
    ```
 
-   The phone should report `bluez5-5.87+git3+4+g…` with vendor
+   The phone should report `bluez5-5.88+git2+4+g…` with vendor
    `sfos-patches`. Then test in the car: start a player, let the car connect,
    and check that track info shows, pause works and album art appears.
 
@@ -244,33 +258,36 @@ If your phone has a different BlueZ version, rebuild on that version:
 1. Find the matching tag in
    [sailfishos/bluez5](https://github.com/sailfishos/bluez5/tags) (Jolla tags
    its releases `sailfish/<version>`).
-2. Set `UPSTREAM_REF` in `services/bluez/service.conf` to it, then run
-   `./sfos checkout bluez`. It stops if a patch no longer applies; resolve it
+2. Set `UPSTREAM_REF` in `services/bluez/service.conf` to it, check out the
+   same tag in the `upstream/sailfishos-bluez5` submodule and `git add` it, then
+   run `./sfos checkout bluez`. It stops if a patch no longer applies; resolve it
    in `work/bluez` with `git am --continue`, then run `./sfos export bluez`.
 3. If that BlueZ already includes upstream patch 0001, delete it from
    `services/bluez/patches/`.
 4. Build and deploy as above.
 
-Only 5.87+git3 on Sailfish OS 5.2.0.22 has been tested.
+Tested: 5.87+git3 on Sailfish OS 5.2.0.22, and 5.88+git2 on 5.2.0.23 (the
+patches applied unchanged).
 
 ## Tested on
 
 | | |
 |---|---|
 | Phone | Jolla Phone (jp2601, aarch64) |
-| OS | Sailfish OS 5.2.0.22 (Finlayson), kernel 6.12.38-4k |
-| BlueZ | `bluez5` 5.87+git3 (Jolla release 1.17.1) + patches 0001–0002 (car fix, tested alone first), then 0001–0004 (with album art) |
+| OS | Sailfish OS 5.2.0.23 (Finlayson), kernel 6.12.38-4k; earlier 5.2.0.22 |
+| BlueZ | `bluez5` 5.88+git2 (Jolla release 1.18.1) + patches 0001–0004. Earlier on 5.2.0.22: 5.87+git3 (Jolla 1.17.1) with 0001–0002 (car fix, tested alone first), then 0001–0004 |
 | Bluetooth bridge | `bluebinder` 1.0.20 |
 | MPRIS | `amber-mpris` 1.2.10; players are forwarded to BlueZ by `mpris-proxy` (user service from `bluez5`) |
 | Car | Tesla Model 3 (2019), car software up to date as of 13 December 2026. Its Bluetooth module is made by LG Innotek. It is an AVRCP controller that sends `SetAddressedPlayer` right after connecting. |
 | Album art | Tested with this PC as the controller (BlueZ 5.88) and in the car; see [Album art](#album-art-cover-art). |
 | Player app | One native MPRIS player app that provides `file://` JPEG cover art. Before the fix, Jolla Media and an Android app (through App Support) showed the same bug; they have not been re-tested with the fix. |
 | Build host | Fedora-based Linux 45, x86_64, podman 6.2.1, qemu-user-static 11.1.3 |
-| Builder image | `ghcr.io/sailfishos-open/docker-sailfishos-builder-aarch64:5.2.0.15` (`sha256:3238a843…`), repositories switched to 5.2.0.22 |
+| Builder image | `ghcr.io/sailfishos-open/docker-sailfishos-builder-aarch64:5.2.0.15` (`sha256:3238a843…`), repositories switched to 5.2.0.23 |
 
 The test was a short drive with the player already running when the car
 connected: track info showed, the play/pause state followed the phone, and
-pause from the car worked.
+pause from the car worked. After the update to Sailfish OS 5.2.0.23, the
+rebased build was confirmed working again on 19 December 2026.
 
 ## The `sfos` tool
 
@@ -342,7 +359,7 @@ How it builds:
 - Work-arounds applied inside the throwaway build container: it runs as root
   even if podman is configured with `userns=keep-id`; when `Source0` in a spec
   is a URL (as in bluez5), the source archive is named the way `rpmbuild`
-  expects; for prefixed tags such as `sailfish/5.87+git3`, a plain local tag is
+  expects; for prefixed tags such as `sailfish/5.88+git2`, a plain local tag is
   added so the version doesn't contain `/`.
 
 `services/mce/` is an example used while building the tool: one patch that

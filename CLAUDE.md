@@ -14,3 +14,7 @@
   `git commit --amend` here) instead of adding a fix-up commit.
 - Phone Bluetooth state can survive a package downgrade: after deploying a different BlueZ build,
   reboot the phone before judging whether audio works.
+- Branches: one `sfos/<version>` per Sailfish OS release (patches rebased on what it ships);
+  `main` always points at the same commit as the newest `sfos/<version>`. Commit for the newest
+  release on its `sfos/` branch and fast-forward `main` to it; push both together. Feature branches
+  stay local unless the owner asks to publish them.
