@@ -31,10 +31,10 @@ Assisted-by: Claude:claude-opus-5-5
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/profiles/audio/avrcp.c b/profiles/audio/avrcp.c
-index 819a9b161..0faa04415 100644
+index 6641de25e..a7e5d9842 100644
 --- a/profiles/audio/avrcp.c
 +++ b/profiles/audio/avrcp.c
-@@ -834,8 +834,8 @@ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
+@@ -800,8 +800,8 @@ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
  		break;
  	case AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED:
  		size = 5;

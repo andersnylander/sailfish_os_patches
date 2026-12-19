@@ -25,10 +25,10 @@ from upstream.
  1 file changed, 7 insertions(+)
 
 diff --git a/profiles/audio/avrcp.c b/profiles/audio/avrcp.c
-index 0faa04415..e2b0a39d0 100644
+index a7e5d9842..6d09f4c67 100644
 --- a/profiles/audio/avrcp.c
 +++ b/profiles/audio/avrcp.c
-@@ -1910,6 +1910,13 @@ static uint8_t avrcp_handle_set_addressed_player(struct avrcp *session,
+@@ -1876,6 +1876,13 @@ static uint8_t avrcp_handle_set_addressed_player(struct avrcp *session,
  		goto err;
  	}
  

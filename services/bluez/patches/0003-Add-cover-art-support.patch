@@ -25,7 +25,7 @@ merged upstream.
  create mode 100644 obexd/plugins/bip-avrcp.c
 
 diff --git a/Makefile.obexd b/Makefile.obexd
-index 98d85ab57..a9de8daf1 100644
+index b6782d3bb..87e0a40c7 100644
 --- a/Makefile.obexd
 +++ b/Makefile.obexd
 @@ -41,6 +41,9 @@ obexd_builtin_sources += obexd/plugins/opp.c
@@ -624,7 +624,7 @@ index 000000000..ffa192136
 +
 +OBEX_PLUGIN_DEFINE(bip_avrcp, bip_avrcp_init, bip_avrcp_exit)
 diff --git a/obexd/plugins/bluetooth.c b/obexd/plugins/bluetooth.c
-index dba94f86f..60bfdf195 100644
+index 89ef8491a..95b47d657 100644
 --- a/obexd/plugins/bluetooth.c
 +++ b/obexd/plugins/bluetooth.c
 @@ -259,6 +259,17 @@ static int register_profile(struct bluetooth_profile *profile)
@@ -736,10 +736,10 @@ index 755be1caf..20389284e 100644
  void obex_set_name(struct obex_session *os, const char *name);
  ssize_t obex_get_size(struct obex_session *os);
 diff --git a/profiles/audio/avrcp.c b/profiles/audio/avrcp.c
-index e2b0a39d0..718cf107e 100644
+index 6d09f4c67..39bbe6a36 100644
 --- a/profiles/audio/avrcp.c
 +++ b/profiles/audio/avrcp.c
-@@ -217,6 +217,8 @@ struct avrcp_server {
+@@ -183,6 +183,8 @@ struct avrcp_server {
  	struct btd_adapter *adapter;
  	bool browsing;
  	uint32_t tg_record_id;
@@ -748,7 +748,7 @@ index e2b0a39d0..718cf107e 100644
  	uint32_t ct_record_id;
  	GSList *players;
  	GSList *sessions;
-@@ -484,7 +486,63 @@ static sdp_record_t *avrcp_ct_record(bool browsing)
+@@ -450,7 +452,63 @@ static sdp_record_t *avrcp_ct_record(bool browsing)
  	return record;
  }
  
@@ -813,7 +813,7 @@ index e2b0a39d0..718cf107e 100644
  {
  	sdp_list_t *svclass_id, *pfseq, *apseq, *root;
  	uuid_t root_uuid, l2cap, avctp, avrtg;
-@@ -500,6 +558,9 @@ static sdp_record_t *avrcp_tg_record(bool browsing)
+@@ -466,6 +524,9 @@ static sdp_record_t *avrcp_tg_record(bool browsing)
  					AVRCP_FEATURE_CATEGORY_4 |
  					AVRCP_FEATURE_TG_PLAYER_SETTINGS);
  
@@ -823,7 +823,7 @@ index e2b0a39d0..718cf107e 100644
  	record = sdp_record_alloc();
  	if (!record)
  		return NULL;
-@@ -530,10 +591,10 @@ static sdp_record_t *avrcp_tg_record(bool browsing)
+@@ -496,10 +557,10 @@ static sdp_record_t *avrcp_tg_record(bool browsing)
  	sdp_set_access_protos(record, aproto_control);
  
  	/* Additional Protocol Descriptor List */
@@ -837,7 +837,7 @@ index e2b0a39d0..718cf107e 100644
  
  	/* Bluetooth Profile Descriptor List */
  	sdp_uuid16_create(&profile[0].uuid, AV_REMOTE_PROFILE_ID);
-@@ -1272,6 +1333,18 @@ static uint8_t avrcp_handle_get_element_attributes(struct avrcp *session,
+@@ -1238,6 +1299,18 @@ static uint8_t avrcp_handle_get_element_attributes(struct avrcp *session,
  					id > AVRCP_MEDIA_ATTRIBUTE_LAST)
  				continue;
  
@@ -856,7 +856,7 @@ index e2b0a39d0..718cf107e 100644
  			len++;
  			attr_ids = g_list_prepend(attr_ids,
  							GUINT_TO_POINTER(id));
-@@ -4896,6 +4969,11 @@ static void avrcp_target_server_remove(struct btd_profile *p,
+@@ -4895,6 +4968,11 @@ static void avrcp_target_server_remove(struct btd_profile *p,
  	if (!server)
  		return;
  
@@ -868,7 +868,7 @@ index e2b0a39d0..718cf107e 100644
  	if (server->tg_record_id != 0) {
  		adapter_service_remove(adapter, server->tg_record_id);
  		server->tg_record_id = 0;
-@@ -4905,10 +4983,56 @@ static void avrcp_target_server_remove(struct btd_profile *p,
+@@ -4904,10 +4982,56 @@ static void avrcp_target_server_remove(struct btd_profile *p,
  		avrcp_server_unregister(server);
  }
  
@@ -926,7 +926,7 @@ index e2b0a39d0..718cf107e 100644
  	struct avrcp_server *server;
  
  	DBG("path %s", adapter_get_path(adapter));
-@@ -4922,20 +5046,16 @@ static int avrcp_target_server_probe(struct btd_profile *p,
+@@ -4921,20 +5045,16 @@ static int avrcp_target_server_probe(struct btd_profile *p,
  		return -EPROTONOSUPPORT;
  
  done:
@@ -954,10 +954,10 @@ index e2b0a39d0..718cf107e 100644
  	return 0;
  }
 diff --git a/profiles/audio/media.c b/profiles/audio/media.c
-index e7e2ef026..a69eb7b57 100644
+index 34ff251c7..ce014b554 100644
 --- a/profiles/audio/media.c
 +++ b/profiles/audio/media.c
-@@ -2499,6 +2499,38 @@ static gboolean parse_int32_metadata(struct local_player *mp, const char *key,
+@@ -2588,6 +2588,38 @@ static gboolean parse_int32_metadata(struct local_player *mp, const char *key,
  	return TRUE;
  }
  
@@ -996,7 +996,7 @@ index e7e2ef026..a69eb7b57 100644
  static gboolean parse_player_metadata(struct local_player *mp,
  							DBusMessageIter *iter)
  {
-@@ -2558,6 +2590,9 @@ static gboolean parse_player_metadata(struct local_player *mp,
+@@ -2647,6 +2679,9 @@ static gboolean parse_player_metadata(struct local_player *mp,
  		} else if (strcasecmp(key, "xesam:trackNumber") == 0) {
  			if (!parse_int32_metadata(mp, "TrackNumber", &var))
  				return FALSE;
@@ -1007,10 +1007,10 @@ index e7e2ef026..a69eb7b57 100644
  			DBG("%s not supported, ignoring", key);
  
 diff --git a/src/profile.c b/src/profile.c
-index 97fffe9b4..449eb9a5d 100644
+index e5b1cdfc5..f5bfb9af1 100644
 --- a/src/profile.c
 +++ b/src/profile.c
-@@ -59,6 +59,9 @@
+@@ -60,6 +60,9 @@
  #define BT_RX_MTU		32767
  
  #define BTD_PROFILE_PSM_AUTO	-1
@@ -1020,7 +1020,7 @@ index 97fffe9b4..449eb9a5d 100644
  #define BTD_PROFILE_CHAN_AUTO	-1
  
  #define HFP_HF_RECORD							\
-@@ -1444,6 +1447,8 @@ static uint32_t ext_start_servers(struct ext_profile *ext,
+@@ -1468,6 +1471,8 @@ static uint32_t ext_start_servers(struct ext_profile *ext,
  			l2cap->adapter = btd_adapter_ref(adapter);
  			ext->servers = g_slist_append(ext->servers, l2cap);
  			DBG("%s listening on PSM %u", ext->name, psm);
@@ -1029,7 +1029,7 @@ index 97fffe9b4..449eb9a5d 100644
  		}
  	}
  
-@@ -1494,6 +1499,66 @@ failed:
+@@ -1518,6 +1523,66 @@ failed:
  	return 0;
  }
  
@@ -1096,7 +1096,7 @@ index 97fffe9b4..449eb9a5d 100644
  static struct ext_profile *find_ext(struct btd_profile *p)
  {
  	GSList *l;
-@@ -1574,6 +1639,9 @@ static void ext_adapter_remove(struct btd_profile *p,
+@@ -1598,6 +1663,9 @@ static void ext_adapter_remove(struct btd_profile *p,
  		if (server->adapter != adapter)
  			continue;
  
@@ -1106,7 +1106,7 @@ index 97fffe9b4..449eb9a5d 100644
  		ext->servers = g_slist_remove(ext->servers, server);
  		ext_io_destroy(server);
  	}
-@@ -2213,6 +2281,15 @@ static struct default_settings {
+@@ -2237,6 +2305,15 @@ static struct default_settings {
  		.get_record	= get_mns_record,
  		.version	= 0x0104,
  		.imtu		= BT_RX_MTU,
@@ -1123,10 +1123,10 @@ index 97fffe9b4..449eb9a5d 100644
  };
  
 diff --git a/src/profile.h b/src/profile.h
-index 04a99528b..26be997e7 100644
+index 270f09ea2..3b3e327b5 100644
 --- a/src/profile.h
 +++ b/src/profile.h
-@@ -112,3 +112,10 @@ typedef const struct btd_profile *(*btd_profile_list_get)(void *item,
+@@ -119,3 +119,10 @@ typedef const struct btd_profile *(*btd_profile_list_get)(void *item,
  							void *user_data);
  GSList *btd_profile_sort_list(GSList *list, btd_profile_list_get get,
  							void *user_data);

@@ -170,10 +170,11 @@ upstream_source() {
   [[ -n "$UPSTREAM_SUBMODULE" ]] || return 0
   git -C "$ROOT" -c advice.detachedHead=false submodule -q update --init -- "$UPSTREAM_SUBMODULE" || die "cannot fetch submodule $UPSTREAM_SUBMODULE"
   local sub="$ROOT/$UPSTREAM_SUBMODULE" pin want
-  pin=$(git -C "$ROOT" rev-parse "HEAD:$UPSTREAM_SUBMODULE" 2>/dev/null || git -C "$sub" rev-parse HEAD)
+  # The pin as staged (git add), so checkout works before the pin is committed; build needs it committed.
+  pin=$(git -C "$ROOT" rev-parse ":$UPSTREAM_SUBMODULE" 2>/dev/null || git -C "$sub" rev-parse HEAD)
   git -C "$sub" rev-parse -q --verify "$UPSTREAM_REF^{commit}" >/dev/null || git -C "$sub" fetch -q --tags origin
   want=$(git -C "$sub" rev-parse "$UPSTREAM_REF^{commit}") || die "$UPSTREAM_REF not found in $UPSTREAM_SUBMODULE"
-  [[ "$pin" == "$want" ]] || die "submodule $UPSTREAM_SUBMODULE is pinned at ${pin:0:9}, but UPSTREAM_REF $UPSTREAM_REF is ${want:0:9}: check out $UPSTREAM_REF in it and commit the pin"
+  [[ "$pin" == "$want" ]] || die "submodule $UPSTREAM_SUBMODULE is pinned at ${pin:0:9}, but UPSTREAM_REF $UPSTREAM_REF is ${want:0:9}: check out $UPSTREAM_REF in it and 'git add' it"
   FETCH_FROM="$sub"
   FORK_URL=$(git -C "$ROOT" config -f .gitmodules "submodule.$UPSTREAM_SUBMODULE.url")
 }
